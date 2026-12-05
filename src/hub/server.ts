@@ -8,7 +8,7 @@ import { peerId } from "../protocol/identity.js";
 import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
-import { pickPort } from "./port.js";
+import { bindFreePort } from "./port.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -42,7 +42,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   // otherwise surface as an uncaught throw on the first connection instead of
   // at startup; a broken clock has the same problem. A missing whois in
   // tailscale mode is worse: it wouldn't throw at all, it would just silently
-  // reject every hello, so it must be checked before pickPort/listen too.
+  // reject every hello, so it must be checked before bindFreePort/listen too.
   if (opts.hubId.length !== nacl.sign.publicKeyLength) {
     throw new RangeError("startHub: opts.hubId must be a 32-byte sign public key");
   }
@@ -247,14 +247,17 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     });
   }
 
-  const port = opts.port ?? (await pickPort(opts.host));
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen({ host: opts.host, port, exclusive: true }, () => {
-      http.off("error", reject);
-      resolve();
+  if (opts.port !== undefined) {
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen({ host: opts.host, port: opts.port, exclusive: true }, () => {
+        http.off("error", reject);
+        resolve();
+      });
     });
-  });
+  } else {
+    await bindFreePort(http, opts.host);
+  }
 
   // Only started once listen has succeeded: starting it earlier would leak
   // the interval on a failed listen (e.g. EADDRINUSE), since close() would
@@ -271,8 +274,9 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     }
   }, pingIntervalMs);
 
+  const boundPort = opts.port ?? (http.address() as { port: number }).port;
   return {
-    port,
+    port: boundPort,
     close: async () => {
       clearInterval(pingTimer);
       for (const ws of wss.clients) ws.terminate();

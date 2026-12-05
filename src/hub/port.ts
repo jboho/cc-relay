@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { createServer } from "node:net";
+import { createServer, type Server } from "node:net";
 
 // Below the macOS (49152+) and Linux (32768+) ephemeral ranges, so an outgoing
 // connection can't happen to be holding the hub's port.
@@ -40,6 +40,34 @@ export async function pickPort(
       throw new PortError(`cannot bind ${host}:${port}`, { cause: err });
     }
     if (free) return port;
+  }
+  throw new PortError(`no free port on ${host} after ${attempts} attempts`);
+}
+
+// Atomically binds the server to a random free port, retrying on EADDRINUSE.
+// Unlike pickPort (which checks then returns a port, creating a race), this
+// binds the server directly so no other process can claim the port in between.
+export async function bindFreePort(
+  server: Server,
+  host: string,
+  { attempts = 10, candidate = randomPort }: { attempts?: number; candidate?: () => number } = {},
+): Promise<number> {
+  for (let i = 0; i < attempts; i++) {
+    const port = candidate();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen({ host, port, exclusive: true }, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      return port;
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e.code === "EADDRINUSE") continue;
+      throw new PortError(`cannot bind ${host}:${port}`, { cause: err });
+    }
   }
   throw new PortError(`no free port on ${host} after ${attempts} attempts`);
 }
