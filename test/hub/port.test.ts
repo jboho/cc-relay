@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+  bindFreePort,
   generatePath,
   isPortFree,
   pickPort,
@@ -63,6 +64,65 @@ describe("ports", () => {
       }),
     ).rejects.toThrow(PortError);
     expect(calls).toBe(3);
+  });
+
+  test("bindFreePort binds a server to a free port atomically", async () => {
+    const server = createServer();
+    servers.push(server);
+    const port = await bindFreePort(server, "127.0.0.1");
+    expect(port).toBeGreaterThanOrEqual(PORT_MIN);
+    expect(port).toBeLessThanOrEqual(PORT_MAX);
+    // The port is immediately in use: no gap between pick and bind.
+    const addr = server.address();
+    expect(addr).not.toBeNull();
+    if (addr !== null && typeof addr !== "string") {
+      expect(addr.port).toBe(port);
+    }
+  });
+
+  test("bindFreePort retries on EADDRINUSE", async () => {
+    const taken = await occupy();
+    const free = await freePort();
+    const sequence = [taken, taken, free];
+    const server = createServer();
+    servers.push(server);
+    const port = await bindFreePort(server, "127.0.0.1", { candidate: () => sequence.shift()! });
+    expect(port).toBe(free);
+  });
+
+  test("bindFreePort gives up after the attempt limit", async () => {
+    const taken = await occupy();
+    let calls = 0;
+    const server = createServer();
+    servers.push(server);
+    await expect(
+      bindFreePort(server, "127.0.0.1", {
+        attempts: 3,
+        candidate: () => {
+          calls++;
+          return taken;
+        },
+      }),
+    ).rejects.toThrow(PortError);
+    expect(calls).toBe(3);
+  });
+
+  test("bindFreePort surfaces a host that is not on this machine instead of rerolling", async () => {
+    let calls = 0;
+    const candidate = () => {
+      calls++;
+      return 25000;
+    };
+    const server = createServer();
+    servers.push(server);
+    // 192.0.2.1 is TEST-NET-1 (RFC 5737): reserved for documentation, never assigned
+    // to a real machine, so binding it reliably fails with EADDRNOTAVAIL.
+    const err: unknown = await bindFreePort(server, "192.0.2.1", { candidate }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PortError);
+    expect((err as PortError & { cause: NodeJS.ErrnoException }).cause.code).toBe(
+      "EADDRNOTAVAIL",
+    );
+    expect(calls).toBe(1);
   });
 
   test("pickPort surfaces a host that is not on this machine instead of rerolling", async () => {
