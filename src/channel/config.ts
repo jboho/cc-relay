@@ -54,6 +54,9 @@ export const paths = (home: string) => ({
   link: join(home, "link.json"),
   settings: join(home, "settings.json"),
   mcp: join(home, "mcp.json"),
+  // Persisted seen-message cache the channel's replay guard loads at startup,
+  // so a restarted channel still refuses a message it saw before it died.
+  seen: join(home, "seen-messages.json"),
 });
 
 function isErrno(err: unknown, code: string): boolean {

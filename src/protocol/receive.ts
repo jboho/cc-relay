@@ -28,7 +28,11 @@ export interface ReceiveContext {
   selfId: string;
   selfBoxSec: Uint8Array;
   peers: ReadonlyMap<string, Peer>;
-  replay: ReplayGuard;
+  // The channel's seen-message cache (a ReplayGuard, or a file-backed
+  // PersistentReplayGuard) only needs to admit and to expose its live size (so a
+  // caller can observe that rejected frames never reached it); the hub's nonce
+  // guard uses the full ReplayGuard elsewhere.
+  replay: Pick<ReplayGuard, "admit" | "size">;
   now: number;
 }
 

@@ -158,6 +158,7 @@ export async function channel(io: Io, deps: ChannelRunDeps = {}): Promise<number
     hub: client,
     launch,
     settingsPath: paths(home).settings,
+    replayFile: paths(home).seen,
     now: Date.now,
     log: io.err,
   });
