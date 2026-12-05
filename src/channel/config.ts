@@ -54,6 +54,7 @@ export const paths = (home: string) => ({
   link: join(home, "link.json"),
   settings: join(home, "settings.json"),
   mcp: join(home, "mcp.json"),
+  seen: join(home, "seen.json"),
 });
 
 function isErrno(err: unknown, code: string): boolean {
@@ -172,7 +173,7 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 // file, same as before the home was checked at all), so callers like doctor
 // can probe a not-yet-initialised machine without hitting an error. A home or
 // file that exists but is loose, or is a symlink, still throws "permissions".
-function readJson(path: string, what: string): unknown | undefined {
+export function readJson(path: string, what: string): unknown | undefined {
   try {
     checkPrivate(dirname(path), "cc-relay home", "directory");
   } catch (err) {
@@ -208,7 +209,7 @@ function readJson(path: string, what: string): unknown | undefined {
   }
 }
 
-function parseWith<T>(schema: z.ZodType<T>, raw: unknown, path: string, what: string): T {
+export function parseWith<T>(schema: z.ZodType<T>, raw: unknown, path: string, what: string): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     const detail = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");

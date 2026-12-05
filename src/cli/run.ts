@@ -8,6 +8,7 @@ import { tailscaleWhois, type Whois } from "../hub/whois.js";
 import { HubClient } from "../channel/client.js";
 import { ConfigError, hubAllow, loadHub, loadIdentity, loadPeers, paths, relayHome, resolveEndpoint } from "../channel/config.js";
 import { checkLaunch, findClaudeArgv, type LaunchCheck, type ProcLookup } from "../channel/launch.js";
+import { seenReplayGuard } from "../channel/seen-store.js";
 import { createChannelServer } from "../channel/server.js";
 import type { InboundFrame } from "../protocol/receive.js";
 import type { Io } from "./io.js";
@@ -158,6 +159,11 @@ export async function channel(io: Io, deps: ChannelRunDeps = {}): Promise<number
     hub: client,
     launch,
     settingsPath: paths(home).settings,
+    // A file-backed seen-message cache, so a restarted or reconnected channel
+    // still refuses a replayed message it already saw. A damaged cache file
+    // throws here (fail closed): the channel never starts with an open
+    // replay window.
+    replay: seenReplayGuard(home, Date.now()),
     now: Date.now,
     log: io.err,
   });
