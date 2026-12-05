@@ -162,7 +162,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     }
     if (EXPECTED.some((E) => err instanceof E)) {
       let message = (err as Error).message;
-      // Not every thrower's message carries its errno (e.g. pickPort's "cannot
+      // Not every thrower's message carries its errno (e.g. pickPortAndBind's "cannot
       // bind host:port"); append it here rather than in every thrower. Guarded
       // by the includes() check so a message that already embeds its code
       // (e.g. ensureHome's) doesn't get it appended a second time.

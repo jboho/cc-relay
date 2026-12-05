@@ -859,7 +859,7 @@ describe("hub: startup validation", () => {
     ).rejects.toThrow(RangeError);
   });
 
-  test("tailscale mode with no whois is rejected before pickPort/listen, even for a non-local address", async () => {
+  test("tailscale mode with no whois is rejected before pickPortAndBind/listen, even for a non-local address", async () => {
     // 100.64.0.1 passes validateBind's tailscale-CGNAT check but is not an
     // address this machine can bind, so if the whois check didn't run first,
     // this would instead fail later with a PortError/bind error, not our
@@ -928,7 +928,7 @@ describe("hub: startup validation", () => {
     }
   });
 
-  test("an out-of-range opts.port is rejected before pickPort/listen", async () => {
+  test("an out-of-range opts.port is rejected before pickPortAndBind/listen", async () => {
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
     try {
       for (const badPort of [0, 65536, 1.5, -1]) {

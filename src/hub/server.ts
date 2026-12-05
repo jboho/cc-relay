@@ -8,7 +8,7 @@ import { peerId } from "../protocol/identity.js";
 import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
-import { pickPort } from "./port.js";
+import { pickPortAndBind } from "./port.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -42,7 +42,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   // otherwise surface as an uncaught throw on the first connection instead of
   // at startup; a broken clock has the same problem. A missing whois in
   // tailscale mode is worse: it wouldn't throw at all, it would just silently
-  // reject every hello, so it must be checked before pickPort/listen too.
+  // reject every hello, so it must be checked before pickPortAndBind/listen too.
   if (opts.hubId.length !== nacl.sign.publicKeyLength) {
     throw new RangeError("startHub: opts.hubId must be a 32-byte sign public key");
   }
@@ -247,14 +247,25 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     });
   }
 
-  const port = opts.port ?? (await pickPort(opts.host));
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen({ host: opts.host, port, exclusive: true }, () => {
-      http.off("error", reject);
-      resolve();
+  // With an explicit port, listen exactly once, as before: the port is what
+  // peers dial, so a collision is EADDRINUSE, not a reason to re-roll. With no
+  // port, the server picks and binds its own port in one step: pickPortAndBind
+  // rolls a random port and binds the server to it without a released window in
+  // between, so no other process can take the chosen port, and rolls another
+  // random port in the same range if the one it picked is taken.
+  let port: number;
+  if (opts.port === undefined) {
+    port = await pickPortAndBind(http, opts.host);
+  } else {
+    port = opts.port;
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen({ host: opts.host, port, exclusive: true }, () => {
+        http.off("error", reject);
+        resolve();
+      });
     });
-  });
+  }
 
   // Only started once listen has succeeded: starting it earlier would leak
   // the interval on a failed listen (e.g. EADDRINUSE), since close() would

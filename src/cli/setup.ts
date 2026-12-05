@@ -1,8 +1,9 @@
 import { existsSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
+import { createServer } from "node:net";
 import { type HubMode } from "../hub/bind.js";
 import { resolveBindHost } from "../hub/netif.js";
-import { generatePath, pickPort } from "../hub/port.js";
+import { generatePath, pickPortAndBind } from "../hub/port.js";
 import { CardError, cardFor, decodeCard, encodeCard, fingerprint } from "../protocol/card.js";
 import { generateIdentity, isReservedAlias } from "../protocol/identity.js";
 import {
@@ -65,7 +66,7 @@ async function hubConfigFor(opts: InitOptions): Promise<HubConfig> {
     throw new UsageError("tailscale mode needs --tailscale-login <this machine's Tailscale login>");
   }
   const bind = resolveBindHost(mode, opts.iface !== undefined ? { iface: opts.iface } : {});
-  const port = opts.port ?? (await pickPort(bind));
+  const port = opts.port ?? (await choosePort(bind));
   const name = opts.name ?? (mode === "lan" ? hostname() : bind);
   return {
     v: 1,
@@ -76,6 +77,17 @@ async function hubConfigFor(opts: InitOptions): Promise<HubConfig> {
     ...(opts.iface !== undefined ? { iface: opts.iface } : {}),
     ...(opts.tailscaleLogin !== undefined ? { tailscaleLogin: opts.tailscaleLogin } : {}),
   };
+}
+
+// init only records the port for guests to dial; the hub binds it again later
+// in its own process. Binding a throwaway server is still the one-step way to
+// pick it (no probe-then-release): if the port is taken before the hub starts,
+// `cc-relay hub` reports EADDRINUSE and `init --port` settles it.
+async function choosePort(host: string): Promise<number> {
+  const probe = createServer();
+  const port = await pickPortAndBind(probe, host);
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
 }
 
 export async function init(io: Io, opts: InitOptions): Promise<number> {
