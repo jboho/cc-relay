@@ -171,7 +171,7 @@ The hub check sends a hello and stops at the hub's challenge. It never completes
 
 From the [M3–M4 "As built" notes](.ai/docs/plans/2026-09-23-cc-relay-m3-m4.md#known-limits-and-residual-risks):
 
-- **Replay after a restart.** Each channel keeps its seen-message cache in memory. Someone who controls the hub, or a machine on the LAN path, can force a channel to reconnect and then replay one of a peer's real messages from the last 5–10 minutes, which shows up as new. The planned fix keeps the cache in a 0600 file under the relay home.
+- **Replay window resets.** A channel refuses a replay of a peer's real message only while it still remembers it (about the last 10 minutes of traffic), and that memory lives in `seen.json` under the relay home. A forced reconnect or restart no longer resets it — the cache is kept in that 0600 file and reloaded on start, so a message replayed after a restart is still refused. But deleting `seen.json` resets the window, and a damaged `seen.json` makes the channel refuse to start (it fails closed rather than start empty, and the error says to delete the file to reset).
 - **Lookalike letters.** The escaping that stops a peer from forging its own `<channel>` tag doesn't catch lookalike letters from other scripts (for example, Cyrillic "с").
 - **Port race.** When no `--port` is given, the hub probes a free port, releases it, then binds it, so another process can take it in between. This showed up once in the tests as `EADDRINUSE`; re-run `cc-relay hub`, or pass `--port`.
 - **Hand-edited `peers.json`.** A file edited by hand, or written before the reserved-alias rule, can still hold a reserved alias. If the file is missing, `add` doesn't recreate it; the error says how to create it.

@@ -50,3 +50,78 @@ describe("ReplayGuard", () => {
     expect(guard.admit("b", 1000)).toBe("new");
   });
 });
+
+describe("ReplayGuard with a store", () => {
+  // A stand-in for the on-disk cache in test/channel/seen.test.ts, here so
+  // the guard's own store contract is exercised without the file layer.
+  function memoryStore(entries: [string, number][] = []) {
+    let current: [string, number][] = entries;
+    const saved: [string, number][][] = [];
+    return {
+      store: {
+        load: () => current,
+        save: (e: readonly [string, number][]) => {
+          saved.push([...e]);
+          current = [...e];
+        },
+      },
+      saved,
+    };
+  }
+  const noopSave = () => {};
+
+  test("restores the cache on construction and keeps refusing replays after a restart", () => {
+    const { store } = memoryStore([]);
+    const before = new ReplayGuard(1000, 100, store);
+    expect(before.admit("a", 0)).toBe("new");
+    expect(before.admit("b", 100)).toBe("new");
+    const after = new ReplayGuard(1000, 100, store);
+    expect(after.admit("a", 200)).toBe("seen");
+    expect(after.admit("b", 200)).toBe("seen");
+    expect(after.admit("c", 200)).toBe("new");
+  });
+
+  test("saves only when a new key is admitted", () => {
+    const { store, saved } = memoryStore([]);
+    const guard = new ReplayGuard(1000, 100, store);
+    expect(guard.admit("a", 0)).toBe("new");
+    expect(saved).toHaveLength(1);
+    expect(guard.admit("a", 10)).toBe("seen"); // no new save
+    expect(guard.admit("a", 1001)).toBe("new"); // expired, re-admitted: saved
+    expect(guard.admit("b", 1001)).toBe("new");
+    expect(saved).toHaveLength(3);
+    expect(saved[2]).toEqual([[
+      "a",
+      2001,
+    ], ["b", 2001]] as [string, number][]);
+  });
+
+  test("an expired restored entry is pruned and does not count against capacity", () => {
+    const { store } = memoryStore([["a", 500]]);
+    const guard = new ReplayGuard(1000, 1, store);
+    // maxEntries is 1, but "a" expires at 500, so at now=1000 the map is
+    // empty after prune and "b" fits.
+    expect(guard.admit("b", 1000)).toBe("new");
+  });
+
+  test("refuses to start from a store that holds more keys than maxEntries", () => {
+    expect(() => new ReplayGuard(1000, 1, { load: () => [["a", 2000], ["b", 2000]], save: noopSave })).toThrow(RangeError);
+  });
+
+  test("refuses a store whose load() returns malformed entries", () => {
+    expect(() => new ReplayGuard(1000, 100, { load: () => [["a", NaN]], save: noopSave })).toThrow(RangeError);
+    expect(() => new ReplayGuard(1000, 100, { load: () => [["", 100]], save: noopSave })).toThrow(RangeError);
+    expect(() => new ReplayGuard(1000, 100, { load: () => [["a"] as unknown as [string, number]], save: noopSave })).toThrow(RangeError);
+    expect(() => new ReplayGuard(1000, 100, { load: () => "not pairs" as unknown as [string, number][], save: noopSave })).toThrow(RangeError);
+  });
+
+  test("a failed save makes admit throw, so the message is dropped rather than delivered unremembered", () => {
+    const guard = new ReplayGuard(1000, 100, {
+      load: () => [],
+      save: () => {
+        throw new Error("disk full");
+      },
+    });
+    expect(() => guard.admit("a", 0)).toThrow(/disk full/);
+  });
+});
