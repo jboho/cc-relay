@@ -54,6 +54,7 @@ export const paths = (home: string) => ({
   link: join(home, "link.json"),
   settings: join(home, "settings.json"),
   mcp: join(home, "mcp.json"),
+  seen: join(home, "seen.json"),
 });
 
 function isErrno(err: unknown, code: string): boolean {
