@@ -321,15 +321,19 @@ export function checkPeers(self: Identity, peers: readonly StoredPeer[]): void {
   }
 }
 
-export function loadPeers(home: string, self: Identity): StoredPeer[] {
+export function loadPeers(home: string, self: Identity, opts?: { create?: boolean }): StoredPeer[] {
   const path = paths(home).peers;
   const raw = readJson(path, "peers file");
   // Not "run cc-relay init": init refuses once identity.json exists (setup.ts's
   // init()), so pointing here at a command that will just refuse leaves the
-  // user stuck. Recreating an empty peers file by hand and re-adding peers
-  // with `add` is the path that actually works, verified against add()'s
-  // behavior once such a file is in place.
+  // user stuck. With create:true, add() instead writes the empty list itself
+  // (an empty peers file, mode 600, the very thing the error once told the
+  // user to recreate by hand) and continues with no peers.
   if (raw === undefined) {
+    if (opts?.create) {
+      savePeers(home, self, []);
+      return [];
+    }
     throw new ConfigError(
       `peers file ${path} does not exist; if this machine is otherwise set up, recreate it as an empty list (write {"v":1,"peers":[]} to that path, then chmod 600 it) and re-add your peers with cc-relay add`,
       "missing",
