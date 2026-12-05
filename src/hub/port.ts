@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { createServer } from "node:net";
+import { createServer, type Server } from "node:net";
 
 // Below the macOS (49152+) and Linux (32768+) ephemeral ranges, so an outgoing
 // connection can't happen to be holding the hub's port.
@@ -40,6 +40,40 @@ export async function pickPort(
       throw new PortError(`cannot bind ${host}:${port}`, { cause: err });
     }
     if (free) return port;
+  }
+  throw new PortError(`no free port on ${host} after ${attempts} attempts`);
+}
+
+// Binds the server you pass to a free port in one step. Unlike pickPort (which
+// probes a throwaway server, closes it, and returns a bare number that a second
+// caller must then bind again), this binds the actual server directly: a taken
+// candidate just costs one more pick, so no other process can take the port in
+// the window between choosing it and binding it. Only EADDRINUSE is worth
+// rerolling; a different bind error (e.g. EADDRNOTAVAIL for a host not on this
+// machine) can't be fixed by another candidate, so it's surfaced as a PortError
+// with its cause instead.
+export async function pickAndBind(
+  server: Server,
+  host: string,
+  { attempts = 10, candidate = randomPort }: { attempts?: number; candidate?: () => number } = {},
+): Promise<number> {
+  for (let i = 0; i < attempts; i++) {
+    const port = candidate();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen({ host, port, exclusive: true }, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      // Only reached on success: the server is now bound to `port`.
+      return port;
+    } catch (err) {
+      // The failed listen closed the server, so the next attempt can reuse it.
+      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") continue;
+      throw new PortError(`cannot bind ${host}:${port}`, { cause: err });
+    }
   }
   throw new PortError(`no free port on ${host} after ${attempts} attempts`);
 }
