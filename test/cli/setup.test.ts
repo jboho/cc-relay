@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
 import { add, card, init, list, remove } from "../../src/cli/setup.js";
@@ -180,6 +180,31 @@ describe("add", () => {
     const guest = await fresh("bob");
     const c = cardOf(host.home);
     expect(add(fakeIo(guest.home), { card: c.text, confirm: c.fp.replaceAll("-", " ").toUpperCase() })).toBe(0);
+  });
+
+  test("a missing peers.json on an otherwise-set-up machine is recreated by add (mode 0600) with the new peer", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    const c = cardOf(host.home);
+    rmSync(paths(guest.home).peers);
+    expect(add(fakeIo(guest.home), { card: c.text, confirm: c.fp })).toBe(0);
+    const p = paths(guest.home);
+    expect(statSync(p.peers).mode & 0o777).toBe(0o600);
+    expect(loadPeers(guest.home, loadIdentity(guest.home)).map((p) => p.alias)).toEqual(["alice"]);
+    const hub = loadHub(host.home);
+    expect(loadLink(guest.home)).toMatchObject({ via: "lan", host: "127.0.0.1", port: hub?.port, path: hub?.path });
+  });
+
+  test("a host with a missing peers.json can also add a guest as a plain peer", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    const c = cardOf(guest.home);
+    rmSync(paths(host.home).peers);
+    expect(add(fakeIo(host.home), { card: c.text, confirm: c.fp })).toBe(0);
+    const p = paths(host.home);
+    expect(statSync(p.peers).mode & 0o777).toBe(0o600);
+    expect(loadPeers(host.home, loadIdentity(host.home)).map((p) => p.alias)).toEqual(["bob"]);
+    expect(loadLink(host.home)).toBeUndefined();
   });
 
   test("a guest adding a host card records the peer and a link to its hub", async () => {
