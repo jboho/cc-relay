@@ -8,7 +8,7 @@ import { peerId } from "../protocol/identity.js";
 import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
-import { pickPort } from "./port.js";
+import { pickAndBind } from "./port.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -247,14 +247,23 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     });
   }
 
-  const port = opts.port ?? (await pickPort(opts.host));
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen({ host: opts.host, port, exclusive: true }, () => {
-      http.off("error", reject);
-      resolve();
+  // When the caller didn't pick a port, bind the hub's own server to a free
+  // one in a single step (a taken candidate just costs another random pick), so
+  // no other process can take the port between choosing and binding it. A
+  // caller-supplied port is honored as-is, exactly as before.
+  let port: number;
+  if (opts.port === undefined) {
+    port = await pickAndBind(http, opts.host);
+  } else {
+    const fixed = opts.port;
+    port = await new Promise<number>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen({ host: opts.host, port: fixed, exclusive: true }, () => {
+        http.off("error", reject);
+        resolve(fixed);
+      });
     });
-  });
+  }
 
   // Only started once listen has succeeded: starting it earlier would leak
   // the interval on a failed listen (e.g. EADDRINUSE), since close() would

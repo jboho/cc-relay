@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   generatePath,
   isPortFree,
+  pickAndBind,
   pickPort,
   PORT_MAX,
   PORT_MIN,
@@ -78,6 +79,66 @@ describe("ports", () => {
     expect((err as PortError & { cause: NodeJS.ErrnoException }).cause.code).toBe(
       "EADDRNOTAVAIL",
     );
+    expect(calls).toBe(1);
+  });
+});
+
+describe("pickAndBind", () => {
+  test("binds the server you pass, not a throwaway probe", async () => {
+    const server = createServer();
+    servers.push(server);
+    const port = await pickAndBind(server, "127.0.0.1");
+    // The actual server object is the one that's listening, and it's inside the
+    // random range — proving the pick and the bind happened in one step on this
+    // server, not via a probe that was closed and handed back as a bare number.
+    expect(server.listening).toBe(true);
+    expect((server.address() as { port: number }).port).toBe(port);
+    expect(port).toBeGreaterThanOrEqual(PORT_MIN);
+    expect(port).toBeLessThanOrEqual(PORT_MAX);
+  });
+
+  test("moves past an occupied candidate and binds the next", async () => {
+    const taken = await occupy();
+    const free = await freePort();
+    const server = createServer();
+    servers.push(server);
+    const sequence = [taken, taken, free];
+    const port = await pickAndBind(server, "127.0.0.1", { candidate: () => sequence.shift()! });
+    expect(port).toBe(free);
+    expect((server.address() as { port: number }).port).toBe(free);
+  });
+
+  test("gives up after the attempt limit, leaving the server closed", async () => {
+    const taken = await occupy();
+    let calls = 0;
+    const server = createServer();
+    servers.push(server);
+    await expect(
+      pickAndBind(server, "127.0.0.1", {
+        attempts: 3,
+        candidate: () => {
+          calls++;
+          return taken;
+        },
+      }),
+    ).rejects.toThrow(PortError);
+    expect(calls).toBe(3);
+    expect(server.listening).toBe(false);
+  });
+
+  test("surfaces a host that is not on this machine instead of rerolling", async () => {
+    let calls = 0;
+    const candidate = () => {
+      calls++;
+      return 25000;
+    };
+    const server = createServer();
+    servers.push(server);
+    // 192.0.2.1 is TEST-NET-1 (RFC 5737): reserved for documentation, never assigned
+    // to a real machine, so binding it reliably fails with EADDRNOTAVAIL.
+    const err: unknown = await pickAndBind(server, "192.0.2.1", { candidate }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PortError);
+    expect((err as PortError & { cause: NodeJS.ErrnoException }).cause.code).toBe("EADDRNOTAVAIL");
     expect(calls).toBe(1);
   });
 });
