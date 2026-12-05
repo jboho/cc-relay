@@ -1,4 +1,5 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import nacl from "tweetnacl";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer, type Server } from "node:net";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -8,7 +9,7 @@ import { doctor, type DoctorDeps, GRANT_PROBE_PORTS, runChecks } from "../../src
 import { canConnect, parseSntp, probeHub } from "../../src/cli/probe.js";
 import { channel, hub } from "../../src/cli/run.js";
 import { add, card, init } from "../../src/cli/setup.js";
-import { loadHub, loadIdentity, loadLink, paths, saveHub, saveLink } from "../../src/channel/config.js";
+import { loadHub, loadIdentity, loadLink, loadPeers, makePeer, paths, saveHub, saveLink, savePeers } from "../../src/channel/config.js";
 import type { ProcLookup } from "../../src/channel/launch.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
@@ -91,6 +92,39 @@ describe("doctor", () => {
       "SKIP  tailscale",
       "PASS  hub",
     ]);
+  });
+
+  // A reserved alias is refused when a peer is added, so a peers.json that holds
+  // one was edited by hand or written before that rule. It still loads on purpose,
+  // but doctor should say so. Built from raw keys, since generateIdentity refuses
+  // a reserved alias -- that's the whole point of the check.
+  function withReservedPeer(home: string, alias: string): void {
+    const self = loadIdentity(home);
+    const peers = loadPeers(home, self);
+    const sign = nacl.sign.keyPair();
+    const box = nacl.box.keyPair();
+    savePeers(home, self, [...peers, makePeer({ alias, signPub: sign.publicKey, boxPub: box.publicKey })]);
+  }
+
+  test("a peer with a reserved alias warns on the peers line and says how to fix it", async () => {
+    const { guestHome } = await pair();
+    withReservedPeer(guestHome, "claude");
+    expect((await byName(guestHome, healthy())).peers).toMatchObject({
+      status: "WARN",
+      detail: expect.stringContaining("claude"),
+    });
+    expect((await byName(guestHome, healthy())).peers?.detail).toMatch(/remove/);
+    expect((await byName(guestHome, healthy())).peers?.detail).toMatch(/another alias/);
+  });
+
+  test("every reserved peer is named on the peers line", async () => {
+    const { guestHome } = await pair();
+    withReservedPeer(guestHome, "claude");
+    withReservedPeer(guestHome, "user");
+    const peers = (await byName(guestHome, healthy())).peers;
+    expect(peers?.status).toBe("WARN");
+    expect(peers?.detail).toContain("claude");
+    expect(peers?.detail).toContain("user");
   });
 
   test("the hub probe doesn't disturb a live relay session with the same identity", async () => {

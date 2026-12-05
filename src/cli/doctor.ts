@@ -17,7 +17,7 @@ import {
 } from "../channel/config.js";
 import { checkLaunch, findClaudeArgv, type ProcLookup } from "../channel/launch.js";
 import { fingerprint } from "../protocol/card.js";
-import type { Identity } from "../protocol/identity.js";
+import { isReservedAlias, type Identity } from "../protocol/identity.js";
 import type { Io } from "./io.js";
 import { canConnect, probeHub, type ProbeOutcome, sntpOffset } from "./probe.js";
 import { shellQuote } from "../shell-quote.js";
@@ -98,7 +98,21 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
     try {
       peers = loadPeers(home, self);
       if (peers.length === 0) add("WARN", "peers", "no peers yet: add a card with cc-relay add");
-      else add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+      else {
+        // A reserved alias is refused when a peer is added, so a peers.json that
+        // holds one was edited by hand or written before that rule. It still loads
+        // on purpose (an old file keeps working), but nothing else says so.
+        const reserved = peers.filter((p) => isReservedAlias(p.alias));
+        if (reserved.length > 0) {
+          add(
+            "WARN",
+            "peers",
+            `${reserved.map((p) => p.alias).join(", ")} ${reserved.length === 1 ? "uses" : "use"} a reserved alias; remove ${reserved.length === 1 ? "it" : "them"} with cc-relay remove and add ${reserved.length === 1 ? "it" : "them"} again under another alias`,
+          );
+        } else {
+          add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+        }
+      }
     } catch (err) {
       add("FAIL", "peers", errMessage(err));
     }
