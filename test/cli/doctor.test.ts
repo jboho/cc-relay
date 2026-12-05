@@ -12,6 +12,7 @@ import { loadHub, loadIdentity, loadLink, paths, saveHub, saveLink } from "../..
 import type { ProcLookup } from "../../src/channel/launch.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
+import { toB64u } from "../../src/protocol/encoding.js";
 import { tempHomes } from "../channel/helpers.js";
 import { fakeIo } from "./helpers.js";
 
@@ -246,6 +247,44 @@ describe("doctor", () => {
     expect(checks.identity?.status).toBe("FAIL");
     expect(checks.peers?.status).toBe("SKIP");
     expect(checks.hub?.status).toBe("SKIP");
+  });
+
+  test("a peer with a reserved alias gets a WARN with the remedy", async () => {
+    const { hostHome } = await pair({ startHub: false });
+    const p = paths(hostHome);
+    // Simulate a hand-edited peers.json holding a reserved alias.
+    const peer = generateIdentity("somepeer");
+    writeFileSync(
+      p.peers,
+      JSON.stringify({ v: 1, peers: [{ alias: "claude", signPub: toB64u(peer.signPub), boxPub: toB64u(peer.boxPub) }] }),
+    );
+    const checks = await byName(hostHome, healthy());
+    expect(checks.peers?.status).toBe("WARN");
+    expect(checks.peers?.detail).toContain("claude");
+    expect(checks.peers?.detail).toContain("reserved alias");
+    expect(checks.peers?.detail).toContain("remove");
+  });
+
+  test("multiple peers with reserved aliases are all named and the remedy mentions all", async () => {
+    const { hostHome } = await pair({ startHub: false });
+    const p = paths(hostHome);
+    const a = generateIdentity("a");
+    const b = generateIdentity("b");
+    writeFileSync(
+      p.peers,
+      JSON.stringify({
+        v: 1,
+        peers: [
+          { alias: "claude", signPub: toB64u(a.signPub), boxPub: toB64u(a.boxPub) },
+          { alias: "user", signPub: toB64u(b.signPub), boxPub: toB64u(b.boxPub) },
+        ],
+      }),
+    );
+    const checks = await byName(hostHome, healthy());
+    expect(checks.peers?.status).toBe("WARN");
+    expect(checks.peers?.detail).toContain("claude");
+    expect(checks.peers?.detail).toContain("user");
+    expect(checks.peers?.detail).toContain("reserved aliases");
   });
 
   describe("a guest linked over tailscale", () => {
