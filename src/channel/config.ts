@@ -331,7 +331,7 @@ export function loadPeers(home: string, self: Identity): StoredPeer[] {
   // behavior once such a file is in place.
   if (raw === undefined) {
     throw new ConfigError(
-      `peers file ${path} does not exist; if this machine is otherwise set up, recreate it as an empty list (write {"v":1,"peers":[]} to that path, then chmod 600 it) and re-add your peers with cc-relay add`,
+      `peers file ${path} does not exist; if this machine is otherwise set up, recreate it as an empty list (cc-relay add does this itself, or write {"v":1,"peers":[]} to that path and chmod 600 it) and re-add your peers with cc-relay add`,
       "missing",
     );
   }
