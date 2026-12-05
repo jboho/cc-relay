@@ -17,7 +17,7 @@ import {
 } from "../channel/config.js";
 import { checkLaunch, findClaudeArgv, type ProcLookup } from "../channel/launch.js";
 import { fingerprint } from "../protocol/card.js";
-import type { Identity } from "../protocol/identity.js";
+import { isReservedAlias, type Identity } from "../protocol/identity.js";
 import type { Io } from "./io.js";
 import { canConnect, probeHub, type ProbeOutcome, sntpOffset } from "./probe.js";
 import { shellQuote } from "../shell-quote.js";
@@ -98,7 +98,23 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
     try {
       peers = loadPeers(home, self);
       if (peers.length === 0) add("WARN", "peers", "no peers yet: add a card with cc-relay add");
-      else add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+      else {
+        // loadPeers keeps a file that predates the reserved-alias rule working
+        // (it's only the alias a peer's channel tag shows under, which a peer
+        // could then use to masquerade as the user or the assistant); surface
+        // it here rather than refusing the file.
+        const reserved = peers.filter((p) => isReservedAlias(p.alias)).map((p) => p.alias);
+        if (reserved.length > 0) {
+          const it = reserved.length === 1 ? "it" : "them";
+          add(
+            "WARN",
+            "peers",
+            `${peers.length}: ${peers.map((x) => x.alias).join(", ")}; reserved alias: ${reserved.join(", ")} — remove ${it} with cc-relay remove and add ${it} again under another alias`,
+          );
+        } else {
+          add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+        }
+      }
     } catch (err) {
       add("FAIL", "peers", errMessage(err));
     }

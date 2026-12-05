@@ -8,9 +8,10 @@ import { doctor, type DoctorDeps, GRANT_PROBE_PORTS, runChecks } from "../../src
 import { canConnect, parseSntp, probeHub } from "../../src/cli/probe.js";
 import { channel, hub } from "../../src/cli/run.js";
 import { add, card, init } from "../../src/cli/setup.js";
-import { loadHub, loadIdentity, loadLink, paths, saveHub, saveLink } from "../../src/channel/config.js";
+import { loadHub, loadIdentity, loadLink, loadPeers, paths, saveHub, saveLink } from "../../src/channel/config.js";
 import type { ProcLookup } from "../../src/channel/launch.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
+import { toB64u } from "../../src/protocol/encoding.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
 import { tempHomes } from "../channel/helpers.js";
 import { fakeIo } from "./helpers.js";
@@ -231,6 +232,42 @@ describe("doctor", () => {
   ] as const)("a clock offset of %s s is %s", async (offset, status) => {
     const { guestHome } = await pair({ startHub: false });
     expect((await byName(guestHome, healthy({ clockOffset: async () => offset }))).clock?.status).toBe(status);
+  });
+
+  test("a reserved alias left in peers.json by hand warns by name with the fix, and the file still loads", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const p = paths(guestHome).peers;
+    const raw = JSON.parse(readFileSync(p, "utf8"));
+    raw.peers[0].alias = "claude";
+    writeFileSync(p, JSON.stringify(raw));
+    // Loading must be unchanged: the file still parses and resolves.
+    expect(loadPeers(guestHome, loadIdentity(guestHome))).toHaveLength(1);
+    const checks = await byName(guestHome, healthy({ probe: async () => "ok" }));
+    expect(checks.peers).toMatchObject({ status: "WARN", detail: expect.stringContaining("claude") });
+    expect(checks.peers?.detail).toContain("cc-relay remove");
+    expect(checks.peers?.detail).toContain("another alias");
+    expect(checks.hub?.status).toBe("PASS");
+  });
+
+  test("every reserved alias is named when several are in the file", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const a = generateIdentity("x");
+    const b = generateIdentity("y");
+    const p = paths(guestHome).peers;
+    writeFileSync(
+      p,
+      JSON.stringify({
+        v: 1,
+        peers: [
+          { alias: "user", signPub: toB64u(a.signPub), boxPub: toB64u(a.boxPub) },
+          { alias: "claude", signPub: toB64u(b.signPub), boxPub: toB64u(b.boxPub) },
+        ],
+      }),
+    );
+    const checks = await byName(guestHome, healthy());
+    expect(checks.peers).toMatchObject({ status: "WARN" });
+    expect(checks.peers?.detail).toContain("user, claude");
+    expect(checks.peers?.detail).toContain("remove them");
   });
 
   test("a readable home or a missing identity fails, and later checks skip instead of crashing", async () => {
