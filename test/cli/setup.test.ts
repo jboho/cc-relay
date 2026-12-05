@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
 import { add, card, init, list, remove } from "../../src/cli/setup.js";
@@ -162,6 +162,26 @@ describe("add", () => {
     expect(add(io, { card: c.text })).toBe(2);
     expect(io.stderr.join("\n")).toContain(c.fp);
     expect(loadPeers(guest.home, loadIdentity(guest.home))).toEqual([]);
+  });
+
+  test("a missing peers.json is recreated (empty list, mode 600) and the peer is added", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    const peersPath = paths(guest.home).peers;
+    const before = readFileSync(peersPath, "utf8");
+    rmSync(peersPath);
+    const io = fakeIo(guest.home);
+    expect(() => loadPeers(guest.home, loadIdentity(guest.home))).toThrow(
+      expect.objectContaining({ code: "missing" }),
+    );
+    const c = cardOf(host.home);
+    expect(add(io, { card: c.text, confirm: c.fp })).toBe(0);
+    const recreated = readFileSync(peersPath, "utf8");
+    expect(recreated).not.toBe(before);
+    expect(JSON.parse(recreated)).toMatchObject({ v: 1 });
+    const peers = loadPeers(guest.home, loadIdentity(guest.home));
+    expect(peers.map((p) => p.alias)).toEqual(["alice"]);
+    expect(statSync(peersPath).mode & 0o777).toBe(0o600);
   });
 
   test("a wrong --confirm exits 1 and adds nothing", async () => {

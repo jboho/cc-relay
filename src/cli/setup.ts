@@ -159,7 +159,16 @@ export function add(io: Io, opts: AddOptions): number {
     return 1;
   }
   const self = loadIdentity(home);
-  const peers = loadPeers(home, self);
+  // A missing peers.json is the one loadPeers error add can repair itself:
+  // start from an empty list and let savePeers recreate the file (mode 600).
+  // Other commands keep loadPeers' "recreate it by hand" error.
+  let peers: ReturnType<typeof loadPeers>;
+  try {
+    peers = loadPeers(home, self);
+  } catch (err) {
+    if (!(err instanceof ConfigError) || err.code !== "missing") throw err;
+    peers = [];
+  }
   const hub = loadHub(home);
   if (hub?.mode === "tailscale" && opts.tailscaleLogin === undefined) {
     throw new UsageError("this hub runs in tailscale mode: pass --tailscale-login <the peer's Tailscale login>");
