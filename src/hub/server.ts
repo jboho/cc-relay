@@ -8,7 +8,7 @@ import { peerId } from "../protocol/identity.js";
 import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
-import { pickPort } from "./port.js";
+import { type PortError, listenOnFreePort } from "./port.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -247,14 +247,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     });
   }
 
-  const port = opts.port ?? (await pickPort(opts.host));
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen({ host: opts.host, port, exclusive: true }, () => {
-      http.off("error", reject);
-      resolve();
-    });
-  });
+  const port = await listenOnFreePort(http, opts.host, { port: opts.port });
 
   // Only started once listen has succeeded: starting it earlier would leak
   // the interval on a failed listen (e.g. EADDRINUSE), since close() would
