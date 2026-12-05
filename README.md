@@ -174,7 +174,7 @@ From the [M3–M4 "As built" notes](.ai/docs/plans/2026-09-23-cc-relay-m3-m4.md#
 - **Replay after a restart.** Each channel keeps its seen-message cache in memory. Someone who controls the hub, or a machine on the LAN path, can force a channel to reconnect and then replay one of a peer's real messages from the last 5–10 minutes, which shows up as new. The planned fix keeps the cache in a 0600 file under the relay home.
 - **Lookalike letters.** The escaping that stops a peer from forging its own `<channel>` tag doesn't catch lookalike letters from other scripts (for example, Cyrillic "с").
 - **Port race.** When no `--port` is given, the hub probes a free port, releases it, then binds it, so another process can take it in between. This showed up once in the tests as `EADDRINUSE`; re-run `cc-relay hub`, or pass `--port`.
-- **Hand-edited `peers.json`.** A file edited by hand, or written before the reserved-alias rule, can still hold a reserved alias. If the file is missing, `add` doesn't recreate it; the error says how to create it.
+- **Hand-edited `peers.json`.** A file edited by hand, or written before the reserved-alias rule, can still hold a reserved alias. If the file is missing, `add` now creates it automatically (empty list, mode 600) and then adds the peer.
 - **Two machines barely tested.** Beyond one message each way over LAN between two machines (M5), everything above was checked on one Mac over loopback. Tailscale between two machines is the next milestone (M6).
 
 ## Development
