@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
 import { add, card, init, list, remove } from "../../src/cli/setup.js";
@@ -340,6 +340,45 @@ describe("add", () => {
     const fp = fingerprint(other.signPub, other.boxPub);
     expect(() => add(fakeIo(guest.home), { card: text, confirm: fp, via: "lan" })).toThrow(/lan address/);
   });
+
+  test("add creates peers.json (mode 600) when the file is missing", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    // Simulate a machine whose peers.json was lost or deleted.
+    rmSync(paths(guest.home).peers);
+    expect(existsSync(paths(guest.home).peers)).toBe(false);
+    const c = cardOf(host.home);
+    expect(add(fakeIo(guest.home), { card: c.text, confirm: c.fp })).toBe(0);
+    // peers.json should be recreated (mode 600) with the new peer.
+    expect(existsSync(paths(guest.home).peers)).toBe(true);
+    expect(statSync(paths(guest.home).peers).mode & 0o777).toBe(0o600);
+    const peers = loadPeers(guest.home, loadIdentity(guest.home));
+    expect(peers).toHaveLength(1);
+    expect(peers[0]?.alias).toBe("alice");
+    // The link to the hub should also be saved.
+    expect(loadLink(guest.home)).toBeDefined();
+  });
+
+  test("add without --confirm on a missing peers.json exits 2 and does not create the file", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    rmSync(paths(guest.home).peers);
+    expect(existsSync(paths(guest.home).peers)).toBe(false);
+    const c = cardOf(host.home);
+    expect(add(fakeIo(guest.home), { card: c.text })).toBe(2);
+    // peers.json must still be absent.
+    expect(existsSync(paths(guest.home).peers)).toBe(false);
+  });
+
+  test("add with a wrong --confirm on a missing peers.json exits 1 and does not create the file", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    rmSync(paths(guest.home).peers);
+    expect(existsSync(paths(guest.home).peers)).toBe(false);
+    const c = cardOf(host.home);
+    expect(add(fakeIo(guest.home), { card: c.text, confirm: "0000 0000" })).toBe(1);
+    expect(existsSync(paths(guest.home).peers)).toBe(false);
+  });
 });
 
 describe("remove and list", () => {
@@ -416,5 +455,17 @@ describe("remove and list", () => {
     expect(io.stdout[0]).toBe(`you: bob  ${gc.fp}`);
     expect(io.stdout[1]).toMatch(/^linked to alice's hub at 127\.0\.0\.1:\d+ via lan$/);
     expect(io.stdout[2]).toBe(`alice  ${hc.fp}`);
+  });
+
+  test("remove fails when peers.json is missing", async () => {
+    const { home } = await fresh("bob");
+    rmSync(paths(home).peers);
+    expect(() => remove(fakeIo(home), "nobody")).toThrow(ConfigError);
+  });
+
+  test("list fails when peers.json is missing", async () => {
+    const { home } = await fresh("bob");
+    rmSync(paths(home).peers);
+    expect(() => list(fakeIo(home))).toThrow(ConfigError);
   });
 });
