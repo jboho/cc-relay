@@ -11,20 +11,30 @@
 // nor \p{M} covers them. As the opening "<" this allows: fullwidth/small-form
 // ＜ U+FF1C, ﹤ U+FE64; the CJK/mathematical angle brackets 〈 U+3008,
 // 〈 U+2329, ⟨ U+27E8; the angle quotation marks ‹ U+2039, « U+00AB, ❮ U+276E;
-// and the modifier letter left arrowhead ˂ U+02C2. This does not catch
-// lookalike letters borrowed from other scripts (e.g. Cyrillic "с" for "c")
-// — a known limit.
+// and the modifier letter left arrowhead ˂ U+02C2. Between letters of the
+// word "channel" this also allows common lookalikes from Cyrillic and Greek:
+// с (U+0441) for c, н (U+043D) and һ (U+04BB) for h, а (U+0430) and α (U+03B1)
+// for a, η (U+03B7) for n, and е (U+0435) and ε (U+03B5) for e. No common
+// Cyrillic or Greek lookalike covers l.
 const INVISIBLE = "\\p{Cf}\\p{M}\\u115F\\u1160\\u3164\\uFFA0";
 const GAP = `[\\s${INVISIBLE}]*`;
-const WORD = [..."channe"].map((c) => `${c}[${INVISIBLE}]*`).join("") + "l";
+const LOOKALIKE: Record<string, string> = {
+  c: "c\u0441",
+  h: "h\u043D\u04BB",
+  a: "a\u0430\u03B1",
+  n: "n\u03B7",
+  e: "e\u0435\u03B5",
+  l: "l",
+};
+const WORD = [..."channe"].map((c) => `[${LOOKALIKE[c]}][${INVISIBLE}]*`).join("") + `[${LOOKALIKE.l}]`;
 const OPEN = "[<\\uFF1C\\uFE64\\u2039\\u3008\\u2329\\u27E8\\u00AB\\u276E\\u02C2]";
 // GAP\/?GAP (two independent [.]* runs with nothing required between them)
 // is quadratic: with no "/" and no "channel" following, the engine tries every
 // split point between the two runs before giving up. Folding the slash and
 // its trailing gap into one optional group leaves a single greedy run to
 // backtrack, not two -- same matches, linear time. WORD doesn't share this
-// shape: each of its [INVISIBLE]* runs sits between two required literal
-// characters (c, h, a, n, n, e), so there's only ever one way to place it.
+// shape: each of its [INVISIBLE]* runs sits between two required characters
+// (c, h, a, n, n, e), so there's only ever one way to place it.
 const TAG_RE = new RegExp(`${OPEN}(${GAP}(?:\\/${GAP})?${WORD})`, "giu");
 
 export function escapeChannelTags(text: string): string {
