@@ -5,6 +5,7 @@ import { fingerprint } from "../protocol/card.js";
 import { type Identity, ALIAS_RE, peerId } from "../protocol/identity.js";
 import { acceptInbound, type InboundFrame, SEEN_TTL_MS } from "../protocol/receive.js";
 import { ReplayGuard } from "../protocol/replay.js";
+import { PersistentReplayGuard } from "./replayStore.js";
 import type { HubClient, HubState, SendResult } from "./client.js";
 import { type StoredPeer, peerMap } from "./config.js";
 import { channelNotification, InboundGate, rateLimitNotice } from "./inbound.js";
@@ -34,6 +35,10 @@ export interface ChannelDeps {
   log: (line: string) => void;
   gate?: InboundGate;
   replay?: ReplayGuard;
+  // When no replay guard is injected, the seen-message cache is persisted here
+  // (under the relay home, 0600) so a restarted channel refuses a message it
+  // already saw. Omitted in unit tests that only exercise the in-memory guard.
+  replayFile?: string;
 }
 
 const SendArgs = z.object({ to: z.string().regex(ALIAS_RE), text: z.string().min(1) }).strict();
@@ -78,7 +83,11 @@ export function createChannelServer(deps: ChannelDeps): { server: Server; delive
   const byId = peerMap(deps.peers);
   const selfId = peerId(deps.identity.signPub);
   const gate = deps.gate ?? new InboundGate(deps.now);
-  const replay = deps.replay ?? new ReplayGuard(SEEN_TTL_MS);
+  const replay =
+    deps.replay ??
+    (deps.replayFile !== undefined
+      ? PersistentReplayGuard.open({ path: deps.replayFile, ttlMs: SEEN_TTL_MS })
+      : new ReplayGuard(SEEN_TTL_MS));
 
   const server = new Server(
     { name: "cc-relay", version: "0.1.0" },

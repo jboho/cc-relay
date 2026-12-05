@@ -43,6 +43,21 @@ export class ReplayGuard {
     return this.expiries.size;
   }
 
+  // Restore a persisted cache without sliding its window: entries keep the
+  // absolute expiry they were written with, so a restart honours the original
+  // deadline rather than granting a fresh TTL to every remembered key.
+  // Inserted sorted by expiry ascending to preserve the class invariant that
+  // insertion order equals expiry order, on which prune() relies.
+  restore(entries: Iterable<[string, number]>): void {
+    const sorted = [...entries].sort((a, b) => a[1] - b[1]);
+    for (const [key, expiry] of sorted) this.expiries.set(key, expiry);
+  }
+
+  // The live cache as key -> absolute expiry, for persisting to disk.
+  snapshot(): Map<string, number> {
+    return new Map(this.expiries);
+  }
+
   private prune(now: number): void {
     for (const [key, expiry] of this.expiries) {
       if (expiry > now) break;
