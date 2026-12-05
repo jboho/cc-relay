@@ -11,12 +11,26 @@
 // nor \p{M} covers them. As the opening "<" this allows: fullwidth/small-form
 // ＜ U+FF1C, ﹤ U+FE64; the CJK/mathematical angle brackets 〈 U+3008,
 // 〈 U+2329, ⟨ U+27E8; the angle quotation marks ‹ U+2039, « U+00AB, ❮ U+276E;
-// and the modifier letter left arrowhead ˂ U+02C2. This does not catch
-// lookalike letters borrowed from other scripts (e.g. Cyrillic "с" for "c")
-// — a known limit.
+// and the modifier letter left arrowhead ˂ U+02C2. In the word itself this
+// also catches the common Cyrillic and Greek lookalikes for c, h, a, n, e
+// and l (с С ϲ Ϲ, н Н η Η, а А α Α, е Е Ε, ӏ Ӏ Ι) — "<сhannel" with a
+// Cyrillic "с" reads as a real tag to the model. Lookalikes from still
+// other scripts remain a known limit.
 const INVISIBLE = "\\p{Cf}\\p{M}\\u115F\\u1160\\u3164\\uFFA0";
 const GAP = `[\\s${INVISIBLE}]*`;
-const WORD = [..."channe"].map((c) => `${c}[${INVISIBLE}]*`).join("") + "l";
+// The regex's "i" flag folds the Latin case pairs; the other scripts are
+// listed in both cases because "i" doesn't fold them.
+const LOOKALIKES: Record<string, string> = {
+  c: "cсСϲϹ",
+  h: "hнНһηΗ",
+  a: "aаАαΑ",
+  n: "nнη",
+  e: "eеЕΕ",
+  l: "lӏӀΙ",
+};
+const WORD = [..."channel"]
+  .map((c) => `[${LOOKALIKES[c]}][${INVISIBLE}]*`)
+  .join("");
 const OPEN = "[<\\uFF1C\\uFE64\\u2039\\u3008\\u2329\\u27E8\\u00AB\\u276E\\u02C2]";
 // GAP\/?GAP (two independent [.]* runs with nothing required between them)
 // is quadratic: with no "/" and no "channel" following, the engine tries every
