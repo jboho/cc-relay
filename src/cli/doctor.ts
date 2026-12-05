@@ -17,7 +17,7 @@ import {
 } from "../channel/config.js";
 import { checkLaunch, findClaudeArgv, type ProcLookup } from "../channel/launch.js";
 import { fingerprint } from "../protocol/card.js";
-import type { Identity } from "../protocol/identity.js";
+import { isReservedAlias, type Identity } from "../protocol/identity.js";
 import type { Io } from "./io.js";
 import { canConnect, probeHub, type ProbeOutcome, sntpOffset } from "./probe.js";
 import { shellQuote } from "../shell-quote.js";
@@ -98,7 +98,19 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
     try {
       peers = loadPeers(home, self);
       if (peers.length === 0) add("WARN", "peers", "no peers yet: add a card with cc-relay add");
-      else add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+      else {
+        // Loading keeps working: the file may predate the reserved-alias rule,
+        // or have been edited by hand, so this warns instead of failing. Give
+        // the peer's alias so the operator can tell which one to fix.
+        const reserved = peers.filter((x) => isReservedAlias(x.alias)).map((x) => x.alias);
+        if (reserved.length > 0) {
+          add(
+            "WARN",
+            "peers",
+            `${peers.length}: ${peers.map((x) => x.alias).join(", ")}; ${reserved.join(", ")} is a reserved alias: remove that peer with cc-relay remove ${reserved[0]} and add them again under another alias`,
+          );
+        } else add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
+      }
     } catch (err) {
       add("FAIL", "peers", errMessage(err));
     }
