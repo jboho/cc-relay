@@ -159,7 +159,10 @@ export function add(io: Io, opts: AddOptions): number {
     return 1;
   }
   const self = loadIdentity(home);
-  const peers = loadPeers(home, self);
+  // Create the peers file (an empty list, mode 600) if it is missing: a
+  // machine that is otherwise set up can be missing peers.json, and add() is
+  // the one command that should recreate it rather than tell the user to.
+  const peers = loadPeers(home, self, { create: true });
   const hub = loadHub(home);
   if (hub?.mode === "tailscale" && opts.tailscaleLogin === undefined) {
     throw new UsageError("this hub runs in tailscale mode: pass --tailscale-login <the peer's Tailscale login>");

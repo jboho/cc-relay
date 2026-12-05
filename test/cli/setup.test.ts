@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
 import { add, card, init, list, remove } from "../../src/cli/setup.js";
@@ -193,11 +193,34 @@ describe("add", () => {
     expect(loadLink(guest.home)).toEqual({ v: 1, hubId: peer?.id, via: "lan", host: "127.0.0.1", port: hub?.port, path: hub?.path });
   });
 
+  test("a missing peers.json is created as an empty list (mode 600) before adding", async () => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    const p = paths(guest.home);
+    rmSync(p.peers);
+    expect(existsSync(p.peers)).toBe(false);
+    const c = cardOf(host.home);
+    expect(add(fakeIo(guest.home), { card: c.text, confirm: c.fp })).toBe(0);
+    expect(existsSync(p.peers)).toBe(true);
+    expect(statSync(p.peers).mode & 0o777).toBe(0o600);
+    expect(loadPeers(guest.home, loadIdentity(guest.home)).map((x) => x.alias)).toEqual(["alice"]);
+  });
+
+  test("only add recreates a missing peers.json; other readers keep the missing error", async () => {
+    const guest = await fresh("bob");
+    const p = paths(guest.home);
+    rmSync(p.peers);
+    expect(() => loadPeers(guest.home, loadIdentity(guest.home))).toThrow(
+      expect.objectContaining({ code: "missing" }),
+    );
+    expect(() => list(fakeIo(guest.home))).toThrow(/does not exist/);
+    expect(existsSync(p.peers)).toBe(false);
+  });
+
   test("the host adds the guest's card as a plain peer", async () => {
     const host = await fresh("alice", true);
     const guest = await fresh("bob");
-    const c = cardOf(guest.home);
-    expect(add(fakeIo(host.home), { card: c.text, confirm: c.fp })).toBe(0);
+    const c = cardOf(guest.home);    expect(add(fakeIo(host.home), { card: c.text, confirm: c.fp })).toBe(0);
     expect(loadPeers(host.home, loadIdentity(host.home)).map((p) => p.alias)).toEqual(["bob"]);
     expect(loadLink(host.home)).toBeUndefined();
   });
