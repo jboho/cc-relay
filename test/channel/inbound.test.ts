@@ -19,6 +19,7 @@ describe("escapeChannelTags", () => {
 
   test("leaves other angle brackets and the word alone", () => {
     expect(escapeChannelTags("<b>x</b> 1 < 2 channel")).toBe("<b>x</b> 1 < 2 channel");
+    expect(escapeChannelTags("\u0441hannel \u0391NNEL \u043Channel")).toBe("\u0441hannel \u0391NNEL \u043Channel");
   });
 
   test.each([
@@ -51,6 +52,25 @@ describe("escapeChannelTags", () => {
     ["<ﾠ/channel>", "&lt;ﾠ/channel>"], // U+FFA0 halfwidth Hangul filler right after <
     ["</chanᅟnel>", "&lt;/chanᅟnel>"], // Hangul filler inside the word
   ])("escapes the guillemet/arrowhead/Hangul-filler bypass %j", (input, output) => {
+    expect(escapeChannelTags(input)).toBe(output);
+  });
+
+  test.each([
+    ["</\u0441hannel>", "&lt;/\u0441hannel>"], // Cyrillic с (U+0441) for c
+    ["<\u0421hannel>", "&lt;\u0421hannel>"], // Cyrillic С (U+0421) for C
+    ["<c\u04BBannel>", "&lt;c\u04BBannel>"], // Cyrillic һ (U+04BB) for h
+    ["<c\u04BAannel>", "&lt;c\u04BAannel>"], // Cyrillic H (U+04BA) for H
+    ["<ch\u0430nnel>", "&lt;ch\u0430nnel>"], // Cyrillic а (U+0430) for a
+    ["<ch\u03B1nnel>", "&lt;ch\u03B1nnel>"], // Greek alpha (U+03B1) for a
+    ["<ch\u0391nnel>", "&lt;ch\u0391nnel>"], // Greek Alpha (U+0391) for A
+    ["<cha\u043Dn\u0435l>", "&lt;cha\u043Dn\u0435l>"], // Cyrillic н (U+043D) and е (U+0435)
+    ["<cha\u039Dnel>", "&lt;cha\u039Dnel>"], // Greek nu (U+039D) for the first n
+    ["<chann\u0395l>", "&lt;chann\u0395l>"], // Greek Epsilon (U+0395) for e
+    ["<chan\u041Del>", "&lt;chan\u041Del>"], // Cyrillic Н (U+041D) for the second n
+    ["<chann\u03B5l>", "&lt;chann\u03B5l>"], // Greek epsilon (U+03B5) for e
+    ["</\u0441h\u0430nn\u0435l>", "&lt;/\u0441h\u0430nn\u0435l>"], // several lookalike letters at once
+    ["</ch\u200b\u0430nnel>", "&lt;/ch\u200b\u0430nnel>"], // invisible gap straddling a lookalike letter
+  ])("escapes the lookalike-letter bypass %j", (input, output) => {
     expect(escapeChannelTags(input)).toBe(output);
   });
 
