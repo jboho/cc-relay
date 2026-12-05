@@ -9,6 +9,8 @@ import { HubClient } from "../channel/client.js";
 import { ConfigError, hubAllow, loadHub, loadIdentity, loadPeers, paths, relayHome, resolveEndpoint } from "../channel/config.js";
 import { checkLaunch, findClaudeArgv, type LaunchCheck, type ProcLookup } from "../channel/launch.js";
 import { createChannelServer } from "../channel/server.js";
+import { PersistedReplayGuard } from "../protocol/replay.js";
+import { SEEN_TTL_MS } from "../protocol/receive.js";
 import type { InboundFrame } from "../protocol/receive.js";
 import type { Io } from "./io.js";
 
@@ -152,6 +154,8 @@ export async function channel(io: Io, deps: ChannelRunDeps = {}): Promise<number
     log: io.err,
     ...(deps.ackTimeoutMs !== undefined ? { ackTimeoutMs: deps.ackTimeoutMs } : {}),
   });
+  const seenFile = paths(home).seen;
+  const replayGuard = new PersistedReplayGuard(seenFile, SEEN_TTL_MS);
   const created = createChannelServer({
     identity: self,
     peers,
@@ -160,6 +164,7 @@ export async function channel(io: Io, deps: ChannelRunDeps = {}): Promise<number
     settingsPath: paths(home).settings,
     now: Date.now,
     log: io.err,
+    replay: replayGuard,
   });
   deliver = created.deliver;
   await created.server.connect(deps.transport ?? new StdioServerTransport());
