@@ -54,6 +54,8 @@ export const paths = (home: string) => ({
   link: join(home, "link.json"),
   settings: join(home, "settings.json"),
   mcp: join(home, "mcp.json"),
+  // The channel's seen-message cache: what a restart must keep refusing.
+  seen: join(home, "seen.json"),
 });
 
 function isErrno(err: unknown, code: string): boolean {
@@ -172,7 +174,10 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 // file, same as before the home was checked at all), so callers like doctor
 // can probe a not-yet-initialised machine without hitting an error. A home or
 // file that exists but is loose, or is a symlink, still throws "permissions".
-function readJson(path: string, what: string): unknown | undefined {
+// Exported for the seen-message cache (seen.ts), which must apply the same
+// private-home and TOCTOU-safe read rules as the other config files rather
+// than a plain readFileSync.
+export function readJson(path: string, what: string): unknown | undefined {
   try {
     checkPrivate(dirname(path), "cc-relay home", "directory");
   } catch (err) {

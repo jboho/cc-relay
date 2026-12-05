@@ -2,14 +2,35 @@
 // (or a sizing bug) apart from an actual replay; both still fail closed.
 export type Admission = "new" | "seen" | "full";
 
+// A remembered key and its expiry (ms clock value). Keys carry no secrets:
+// the channel uses "<sender id>:<message id>".
+export type SeenEntry = [string, number];
+
+// Where a ReplayGuard's cache survives a restart. The hub (or anyone on the
+// network path) can force a channel to reconnect or the process to restart;
+// without persistence the cache is empty again and a replay of a real message
+// from the last few minutes shows up as new.
+export interface SeenStore {
+  // Called once, in the constructor. A missing cache is no entries. A cache
+  // that exists but can't be read or doesn't make sense must THROW: starting
+  // empty would reopen the replay window for everything it forgot.
+  load(): readonly SeenEntry[];
+  // Called after a new key is admitted, with the live entries. A failure must
+  // propagate out of admit(): a message whose receipt we can't persist is
+  // dropped (fail closed) rather than delivered unremembered.
+  save(entries: readonly SeenEntry[]): void;
+}
+
 export class ReplayGuard {
   // Insertion order equals expiry order because every entry gets the same TTL,
-  // which lets prune() stop at the first live entry.
+  // which lets prune() stop at the first live entry. Restored entries are
+  // inserted in expiry order too, so the invariant holds from construction.
   private readonly expiries = new Map<string, number>();
 
   constructor(
     private readonly ttlMs: number,
     private readonly maxEntries = 10_000,
+    private readonly store?: SeenStore,
   ) {
     // A NaN/zero/negative TTL silently reopens the replay window: prune()'s
     // `expiry > now` check and admit's `now + ttlMs` both go wrong in ways
@@ -22,6 +43,24 @@ export class ReplayGuard {
     if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
       throw new RangeError("ReplayGuard: maxEntries must be a positive integer");
     }
+    if (store) {
+      const entries = store.load();
+      if (!Array.isArray(entries) || entries.some((e) => !Array.isArray(e) || e.length !== 2)) {
+        throw new RangeError("ReplayGuard: the store's load() must return [key, expiry] pairs");
+      }
+      // A cache bigger than maxEntries can't be truncated: the dropped keys
+      // are exactly the replays we'd stop refusing, so that fails closed too.
+      if (new Set(entries.map((e) => (e as SeenEntry)[0])).size > this.maxEntries) {
+        throw new RangeError("ReplayGuard: the store holds more keys than maxEntries; refusing to start");
+      }
+      for (const entry of [...(entries as readonly SeenEntry[])].sort((a, b) => a[1] - b[1])) {
+        const [key, expiry] = entry;
+        if (typeof key !== "string" || key === "" || !Number.isFinite(expiry) || expiry <= 0) {
+          throw new RangeError("ReplayGuard: the store's load() returned a malformed [key, expiry] pair");
+        }
+        this.expiries.set(key, expiry);
+      }
+    }
   }
 
   // "new" the first time a key is seen within the TTL, "seen" for a repeat.
@@ -32,6 +71,10 @@ export class ReplayGuard {
     if (this.expiries.has(key)) return "seen";
     if (this.expiries.size >= this.maxEntries) return "full";
     this.expiries.set(key, now + this.ttlMs);
+    // Save after the insert, not before: if the write fails, the throw here
+    // propagates out of admit() and the message is dropped, so a restart can
+    // never find an entry the in-memory cache refused.
+    this.store?.save([...this.expiries.entries()]);
     return "new";
   }
 
