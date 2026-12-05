@@ -93,6 +93,18 @@ describe("doctor", () => {
     ]);
   });
 
+  test("a reserved alias in peers.json warns, names the peer, and says how to fix it", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const p = paths(guestHome).peers;
+    const file = JSON.parse(readFileSync(p, "utf8"));
+    file.peers[0].alias = "claude";
+    writeFileSync(p, JSON.stringify(file));
+    expect((await byName(guestHome, healthy())).peers).toMatchObject({
+      status: "WARN",
+      detail: expect.stringMatching(/claude.*reserved alias.*cc-relay remove claude/s),
+    });
+  });
+
   test("the hub probe doesn't disturb a live relay session with the same identity", async () => {
     const { guestHome } = await pair();
     const io = fakeIo(guestHome);
