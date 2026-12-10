@@ -63,7 +63,12 @@ describe("escapeChannelTags", () => {
     ["<cһannel>"], // Cyrillic "һ" (shha) for h
     ["<channеl>"], // Cyrillic "е" for e
     ["<chаnnе\u0399>"], // Cyrillic "а", Cyrillic "е", Greek capital iota for l
-    ["<cһаηнеӏ>"], // every position a lookalike
+    ["<сһаηнеӏ>"], // every position a lookalike
+    ["<CHAΝNEL>"], // Greek capital nu for N
+    ["<channeІ>"], // Cyrillic "І" for l
+    ["<cΗannel>"], // Greek capital eta for h
+    ["</CHANNEӀ", "&lt;/CHANNEӀ"], // Cyrillic capital palochka for L, closing tag
+    ["</ch​аnnel>", "&lt;/ch​аnnel>"], // a gap next to a lookalike letter
     ["<\u200bс\u200bh\u200ba\u200bn\u200bn\u200be\u200bl>", "&lt;\u200bс\u200bh\u200ba\u200bn\u200bn\u200be\u200bl>"], // same gaps allowed as the plain word
     ["\uff1cсhannel", "&lt;сhannel"], // lookalike "<" and lookalike letters together
   ])("escapes the lookalike-letter bypass %j", (input, output = `&lt;${input.slice(1)}`) => {
