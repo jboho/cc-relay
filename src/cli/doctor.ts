@@ -99,20 +99,22 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
       peers = loadPeers(home, self);
       if (peers.length === 0) add("WARN", "peers", "no peers yet: add a card with cc-relay add");
       else {
-        // loadPeers keeps a file that predates the reserved-alias rule working
-        // (it's only the alias a peer's channel tag shows under, which a peer
-        // could then use to masquerade as the user or the assistant); surface
-        // it here rather than refusing the file.
+        // loadPeers still accepts a reserved alias so a file that predates the
+        // rule keeps working, but a peer shown as "claude" or "user" in its
+        // channel tag could pass as the assistant or the user, so warn here.
+        const list = `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`;
         const reserved = peers.filter((p) => isReservedAlias(p.alias)).map((p) => p.alias);
-        if (reserved.length > 0) {
-          const it = reserved.length === 1 ? "it" : "them";
+        if (reserved.length === 0) add("PASS", "peers", list);
+        else {
+          const one = reserved.length === 1;
+          const label = one ? "reserved alias" : "reserved aliases";
+          const removes = reserved.map((a) => `cc-relay remove ${a}`).join(", ");
+          const them = one ? "that peer" : "those peers";
           add(
             "WARN",
             "peers",
-            `${peers.length}: ${peers.map((x) => x.alias).join(", ")}; reserved alias: ${reserved.join(", ")} — remove ${it} with cc-relay remove and add ${it} again under another alias`,
+            `${list}; ${label}: ${reserved.join(", ")}; run ${removes}, then add ${them} again from a new card with another alias`,
           );
-        } else {
-          add("PASS", "peers", `${peers.length}: ${peers.map((x) => x.alias).join(", ")}`);
         }
       }
     } catch (err) {

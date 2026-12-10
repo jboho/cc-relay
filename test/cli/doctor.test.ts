@@ -243,31 +243,31 @@ describe("doctor", () => {
     // Loading must be unchanged: the file still parses and resolves.
     expect(loadPeers(guestHome, loadIdentity(guestHome))).toHaveLength(1);
     const checks = await byName(guestHome, healthy({ probe: async () => "ok" }));
-    expect(checks.peers).toMatchObject({ status: "WARN", detail: expect.stringContaining("claude") });
-    expect(checks.peers?.detail).toContain("cc-relay remove");
-    expect(checks.peers?.detail).toContain("another alias");
+    expect(checks.peers).toMatchObject({
+      status: "WARN",
+      detail:
+        "1: claude; reserved alias: claude; run cc-relay remove claude, then add that peer again from a new card with another alias",
+    });
     expect(checks.hub?.status).toBe("PASS");
   });
 
-  test("every reserved alias is named when several are in the file", async () => {
+  test("every reserved alias is named, and only those, when several are in the file", async () => {
     const { guestHome } = await pair({ startHub: false });
     const a = generateIdentity("x");
     const b = generateIdentity("y");
     const p = paths(guestHome).peers;
-    writeFileSync(
-      p,
-      JSON.stringify({
-        v: 1,
-        peers: [
-          { alias: "user", signPub: toB64u(a.signPub), boxPub: toB64u(a.boxPub) },
-          { alias: "claude", signPub: toB64u(b.signPub), boxPub: toB64u(b.boxPub) },
-        ],
-      }),
+    const raw = JSON.parse(readFileSync(p, "utf8"));
+    raw.peers.push(
+      { alias: "user", signPub: toB64u(a.signPub), boxPub: toB64u(a.boxPub) },
+      { alias: "claude", signPub: toB64u(b.signPub), boxPub: toB64u(b.boxPub) },
     );
+    writeFileSync(p, JSON.stringify(raw));
     const checks = await byName(guestHome, healthy());
-    expect(checks.peers).toMatchObject({ status: "WARN" });
-    expect(checks.peers?.detail).toContain("user, claude");
-    expect(checks.peers?.detail).toContain("remove them");
+    expect(checks.peers).toMatchObject({
+      status: "WARN",
+      detail:
+        "3: alice, user, claude; reserved aliases: user, claude; run cc-relay remove user, cc-relay remove claude, then add those peers again from a new card with another alias",
+    });
   });
 
   test("a readable home or a missing identity fails, and later checks skip instead of crashing", async () => {
