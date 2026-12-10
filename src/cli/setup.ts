@@ -160,10 +160,10 @@ export function add(io: Io, opts: AddOptions): number {
     return 1;
   }
   const self = loadIdentity(home);
-  // A missing peers.json on an otherwise-set-up machine is recreated by add
-  // itself rather than by hand: read it as an empty list, and savePeers
-  // below writes the file fresh (mode 0600) with the new peer in it. The
-  // other read-only commands keep loadPeers's "recreate it by hand" error.
+  // Only add recovers a missing peers.json: start from an empty list and let
+  // savePeers below create it (mode 0600) with the new peer. Any other load
+  // error (corrupt, loose permissions) still stops here, so a damaged file is
+  // never overwritten, and other commands keep loadPeers' "missing" error.
   let peers: StoredPeer[];
   try {
     peers = loadPeers(home, self);

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
 import { add, card, init, list, remove } from "../../src/cli/setup.js";
@@ -205,6 +205,39 @@ describe("add", () => {
     expect(statSync(p.peers).mode & 0o777).toBe(0o600);
     expect(loadPeers(host.home, loadIdentity(host.home)).map((p) => p.alias)).toEqual(["bob"]);
     expect(loadLink(host.home)).toBeUndefined();
+  });
+
+  test.each([
+    ["corrupt", 0o600, "{not json", "invalid"],
+    ["readable by others", 0o644, null, "permissions"],
+  ] as const)("a %s peers.json is not overwritten by add", async (_label, mode, content, code) => {
+    const host = await fresh("alice", true);
+    const guest = await fresh("bob");
+    const c = cardOf(host.home);
+    const peersPath = paths(guest.home).peers;
+    if (content !== null) writeFileSync(peersPath, content);
+    chmodSync(peersPath, mode);
+    const before = readFileSync(peersPath, "utf8");
+    expect(() => add(fakeIo(guest.home), { card: c.text, confirm: c.fp })).toThrow(expect.objectContaining({ code }));
+    expect(readFileSync(peersPath, "utf8")).toBe(before);
+  });
+
+  test("an add refused after the peers load leaves a missing peers.json missing", async () => {
+    const host = await fresh("alice", true);
+    const other = await fresh("carol", true);
+    const c = cardOf(other.home);
+    rmSync(paths(host.home).peers);
+    expect(() => add(fakeIo(host.home), { card: c.text, confirm: c.fp })).toThrow(/hub card/);
+    expect(existsSync(paths(host.home).peers)).toBe(false);
+  });
+
+  test("list and remove keep the missing-file error and create nothing", async () => {
+    const guest = await fresh("bob");
+    const peersPath = paths(guest.home).peers;
+    rmSync(peersPath);
+    expect(() => list(fakeIo(guest.home))).toThrow(expect.objectContaining({ code: "missing" }));
+    expect(() => remove(fakeIo(guest.home), "alice")).toThrow(expect.objectContaining({ code: "missing" }));
+    expect(existsSync(peersPath)).toBe(false);
   });
 
   test("a guest adding a host card records the peer and a link to its hub", async () => {
