@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import { connect as netConnect, createServer as createNetServer, type Socket } from "node:net";
+import { connect as netConnect, createServer as createNetServer, Server as NetServer, type Socket } from "node:net";
 import nacl from "tweetnacl";
 import WebSocket from "ws";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -859,7 +859,7 @@ describe("hub: startup validation", () => {
     ).rejects.toThrow(RangeError);
   });
 
-  test("tailscale mode with no whois is rejected before pickPort/listen, even for a non-local address", async () => {
+  test("tailscale mode with no whois is rejected before any bind, even for a non-local address", async () => {
     // 100.64.0.1 passes validateBind's tailscale-CGNAT check but is not an
     // address this machine can bind, so if the whois check didn't run first,
     // this would instead fail later with a PortError/bind error, not our
@@ -928,7 +928,22 @@ describe("hub: startup validation", () => {
     }
   });
 
-  test("an out-of-range opts.port is rejected before pickPort/listen", async () => {
+  test("with no port, the hub binds its own server once and nothing else", async () => {
+    // Probing a throwaway server first (the old pick-release-bind race) would
+    // show up here as a second server.
+    const listen = vi.spyOn(NetServer.prototype, "listen");
+    const hub = await startHub({ mode: "loopback", host: "127.0.0.1", path: VALID_PATH, hubId: host.signPub, allow: new Map() });
+    try {
+      const servers = new Set(listen.mock.contexts);
+      expect(servers.size).toBe(1);
+      expect(([...servers][0] as NetServer).address()).toMatchObject({ port: hub.port });
+    } finally {
+      listen.mockRestore();
+      await hub.close();
+    }
+  });
+
+  test("an out-of-range opts.port is rejected before any bind", async () => {
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
     try {
       for (const badPort of [0, 65536, 1.5, -1]) {

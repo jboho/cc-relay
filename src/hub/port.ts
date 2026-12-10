@@ -60,14 +60,21 @@ export async function pickAndBind(
   for (let i = 0; i < attempts; i++) {
     const port = candidate();
     try {
+      // Both listeners are removed whichever fires: listen(opts, cb) would
+      // leave its callback behind on each failed attempt.
       await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen({ host, port, exclusive: true }, () => {
-          server.off("error", reject);
+        const onError = (err: Error) => {
+          server.off("listening", onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.off("error", onError);
           resolve();
-        });
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen({ host, port, exclusive: true });
       });
-      // Only reached on success: the server is now bound to `port`.
       return port;
     } catch (err) {
       // The failed listen closed the server, so the next attempt can reuse it.
