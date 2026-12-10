@@ -5,7 +5,7 @@
 // messages from the last ~10 minutes and have it delivered as new.
 //
 // Missing file starts empty (a fresh machine); a damaged file fails closed:
-// the channel refuses to start — because starting with an empty cache would
+// the channel refuses to start, because starting with an empty cache would
 // silently reopen the replay window for everything it forgot.
 import { type SeenEntry, type SeenStore } from "../protocol/replay.js";
 import { ConfigError, readJson, writeJsonAtomic } from "./config.js";
