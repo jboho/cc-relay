@@ -4,22 +4,30 @@
 // cache in memory only, an attacker could then replay one of a peer's real
 // messages from the last ~10 minutes and have it delivered as new.
 //
-// Missing file starts empty (a fresh machine); a damaged file fails closed —
+// Missing file starts empty (a fresh machine); a damaged file fails closed:
 // the channel refuses to start — because starting with an empty cache would
 // silently reopen the replay window for everything it forgot.
 import { type SeenEntry, type SeenStore } from "../protocol/replay.js";
 import { ConfigError, readJson, writeJsonAtomic } from "./config.js";
 import { z } from "zod";
 
+// The writer never saves more than the guard's 10,000-entry cap, or the same
+// key twice; either one in the file means it was edited or damaged.
+const MAX_ENTRIES = 10_000;
 const SeenFileSchema = z
   .object({
     v: z.literal(1),
-    entries: z.array(z.tuple([z.string().min(1), z.number().int().min(1)])),
+    entries: z
+      .array(z.tuple([z.string().min(1), z.number().positive()]))
+      .max(MAX_ENTRIES)
+      .refine((entries) => new Set(entries.map(([key]) => key)).size === entries.length, "duplicate key"),
   })
   .strict();
 
+// Deleting the file at once would reopen the replay window for everything it
+// remembered, so the remedy waits out the window first.
 const REMEDY =
-  " Delete the file to start with an empty cache; messages the old cache would have kept refusing are no longer refused.";
+  " To reset it, stop every relay session for this identity, wait 10 minutes, then delete the file.";
 
 export function seenCacheStore(path: string): SeenStore {
   const what = "seen-message cache file";

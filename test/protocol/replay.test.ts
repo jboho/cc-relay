@@ -104,6 +104,16 @@ describe("ReplayGuard with a store", () => {
     expect(guard.admit("b", 1000)).toBe("new");
   });
 
+  test("an expired entry stuck behind a later-expiring one does not make the cache full", () => {
+    // "late" was saved while the clock ran ahead, so "a" (admitted after it)
+    // expires first and prune(), which stops at the first live entry, keeps it.
+    const { store } = memoryStore([["late", 5000]]);
+    const guard = new ReplayGuard(1000, 2, store);
+    expect(guard.admit("a", 0)).toBe("new");
+    expect(guard.admit("b", 1500)).toBe("new");
+    expect(guard.admit("late", 1500)).toBe("seen");
+  });
+
   test("refuses to start from a store that holds more keys than maxEntries", () => {
     expect(() => new ReplayGuard(1000, 1, { load: () => [["a", 2000], ["b", 2000]], save: noopSave })).toThrow(RangeError);
   });

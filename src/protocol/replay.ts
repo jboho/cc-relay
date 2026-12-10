@@ -69,6 +69,7 @@ export class ReplayGuard {
   admit(key: string, now: number): Admission {
     this.prune(now);
     if (this.expiries.has(key)) return "seen";
+    if (this.expiries.size >= this.maxEntries) this.sweep(now);
     if (this.expiries.size >= this.maxEntries) return "full";
     this.expiries.set(key, now + this.ttlMs);
     // Save after the insert, not before: if the write fails, the throw here
@@ -91,5 +92,12 @@ export class ReplayGuard {
       if (expiry > now) break;
       this.expiries.delete(key);
     }
+  }
+
+  // prune() stops at the first live entry, so a restored entry that expires
+  // later than newer ones (written while the clock was ahead) would hold
+  // expired entries behind it. Before refusing as full, drop every expired one.
+  private sweep(now: number): void {
+    for (const [key, expiry] of this.expiries) if (expiry <= now) this.expiries.delete(key);
   }
 }

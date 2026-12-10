@@ -6,9 +6,13 @@ import { afterEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 import { add, card, init } from "../../src/cli/setup.js";
 import { channel, hub } from "../../src/cli/run.js";
-import { loadHub, paths, saveHub } from "../../src/channel/config.js";
+import { loadHub, loadIdentity, loadPeers, paths, resolveEndpoint, saveHub } from "../../src/channel/config.js";
+import { HubClient } from "../../src/channel/client.js";
 import type { ProcLookup } from "../../src/channel/launch.js";
+import { sealFor } from "../../src/channel/outbound.js";
+import { resolveBindHost } from "../../src/hub/netif.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
+import { peerId } from "../../src/protocol/identity.js";
 import { TailscaleError } from "../../src/hub/tailscale.js";
 import { tempHomes } from "../channel/helpers.js";
 import { type FakeIo, fakeIo } from "./helpers.js";
@@ -336,4 +340,43 @@ describe("channel command", () => {
       expect(result).toMatch(/^offline: bob has no relay session connected$/);
     },
   );
+
+  test("a restarted channel refuses a replay of a message it already delivered", async () => {
+    const { aliceHome, bobHome } = await pair();
+    const self = loadIdentity(bobHome);
+    const peers = loadPeers(bobHome, self);
+    const endpoint = resolveEndpoint(bobHome, self, peers, (mode, iface) => resolveBindHost(mode, iface !== undefined ? { iface } : {}));
+    const bob = new HubClient({ url: endpoint.url, hubId: endpoint.hubId, identity: self, onMessage: () => {}, log: () => {}, ackTimeoutMs: 1000 });
+    bob.start();
+    cleanup.push(() => bob.stop());
+    const alice = peers.find((p) => p.id === peerId(loadIdentity(aliceHome).signPub));
+    if (!alice) throw new Error("bob has no alice peer");
+    await waitFor(() => bob.state === "ready");
+    // The hub forwards frames without dedup, so re-sending the same sealed
+    // frame is exactly what a replaying hub would do.
+    const sealed = sealFor(self, alice, "original", Date.now());
+    if (!sealed.ok) throw new Error(sealed.error);
+    const sendOnline = () => retryUntil(() => bob.send(alice.id, sealed.sealed), (r) => r.ok);
+
+    const first = await session(aliceHome);
+    await waitFor(() => first.io.stderr.includes("cc-relay: connected to hub"));
+    await sendOnline();
+    await waitFor(() => first.notes.length === 1);
+    first.io.stop();
+    await first.done;
+
+    const second = await session(aliceHome);
+    await waitFor(() => second.io.stderr.includes("cc-relay: connected to hub"));
+    await sendOnline();
+    await waitFor(() => second.io.stderr.some((l) => l.includes("replay")));
+    expect(second.notes).toHaveLength(0);
+  });
+
+  test("a damaged seen-message cache stops the channel from starting", async () => {
+    const { aliceHome } = await pair();
+    writeFileSync(paths(aliceHome).seen, "{ not json", { mode: 0o600 });
+    await expect(
+      channel(fakeIo(aliceHome), { transport: InMemoryTransport.createLinkedPair()[0], ppid: 4242, lookup: launchedWith(null) }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
 });

@@ -69,6 +69,7 @@ describe("seenCacheStore", () => {
     { v: 1, entries: [[123, 5]] },
     { v: 1, entries: [["", 5]] },
     { v: 1, entries: [["a", -1]] },
+    { v: 1, entries: [["a", 5], ["a", 6]] },
   ])("a wrong-shaped file %j fails closed, not empty", (file) => {
     const path = homeWithSeen();
     writeFileSync(path, JSON.stringify(file), { mode: 0o600 });
@@ -87,6 +88,15 @@ describe("seenCacheStore", () => {
     writeFileSync(path, JSON.stringify({ v: 1, entries }), { mode: 0o600 });
     // Truncating would forget the dropped keys and let their replays through.
     expect(() => new ReplayGuard(TTL, 2, seenCacheStore(path))).toThrow();
+  });
+
+  test("a file over the 10,000-entry cap is damaged, and the error says how to reset it", () => {
+    const path = homeWithSeen();
+    const entries = Array.from({ length: 10_001 }, (_, i) => [`k${i}`, T0 + TTL]);
+    writeFileSync(path, JSON.stringify({ v: 1, entries }), { mode: 0o600 });
+    expect(() => new ReplayGuard(TTL, 10_000, seenCacheStore(path))).toThrow(
+      expect.objectContaining({ code: "invalid", message: expect.stringMatching(/stop every relay session.*wait 10 minutes, then delete the file/) }),
+    );
   });
 
   test("a saved cache reloads round-trip, and pruned entries drop out of the file", () => {
