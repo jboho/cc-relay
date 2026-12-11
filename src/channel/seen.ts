@@ -7,8 +7,10 @@
 // Missing file starts empty (a fresh machine); a damaged file fails closed:
 // the channel refuses to start, because starting with an empty cache would
 // silently reopen the replay window for everything it forgot.
-import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { performance } from "node:perf_hooks";
 import { type SeenEntry, type SeenStore } from "../protocol/replay.js";
 import { ConfigError, checkPrivate, readJson, writeJsonAtomic } from "./config.js";
 import { z } from "zod";
@@ -32,22 +34,29 @@ const REMEDY =
   " To reset it, stop every relay session for this identity, wait 10 minutes, then delete the file.";
 
 // A holder keeps the lock for one read and one write of a file of at most
-// 10,000 entries, so a wait of 2 s means something is wrong, and a lock older
-// than 10 s was left by a process that died while holding it.
+// 10,000 entries, so a wait of 2 s means something is wrong. A lock with no
+// pid in it is older than 10 s only if its writer died between creating it
+// and writing the pid.
 const LOCK_WAIT_MS = 2_000;
-const LOCK_STALE_MS = 10_000;
+const LOCK_NO_PID_STALE_MS = 10_000;
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
-export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {}): SeenStore {
+export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {}): Required<SeenStore> {
   const what = "seen-message cache file";
-  const lockPath = `${path}.lock`;
+  const lock = { path: `${path}.lock`, breaker: `${path}.lock.break` };
   return {
     locked<T>(fn: () => T): T {
-      acquireLock(lockPath, opts.lockWaitMs ?? LOCK_WAIT_MS);
+      const token = acquireLock(lock, opts.lockWaitMs ?? LOCK_WAIT_MS);
       try {
-        return fn();
+        const result = fn();
+        // Only a hand deletion can take a live session's lock, but if it went,
+        // another session may have admitted alongside this one: drop the message.
+        if (readLock(lock.path)?.text !== token) {
+          throw new Error(`${lock.path} was removed while this session held it; the message was dropped rather than delivered unrecorded.`);
+        }
+        return result;
       } finally {
-        rmSync(lockPath, { force: true });
+        releaseLock(lock.path, token);
       }
     },
     load(): readonly SeenEntry[] {
@@ -83,61 +92,109 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
 }
 
 // The lock is a file created with O_EXCL ("wx"), which only one process can
-// do at a time, holding the creator's pid. admit() is synchronous, so the
-// wait blocks the thread for at most lockWaitMs rather than yielding.
-function acquireLock(lockPath: string, waitMs: number): void {
-  checkPrivate(dirname(lockPath), "cc-relay home", "directory");
-  const deadline = Date.now() + waitMs;
+// do at a time, holding "<pid>:<random>" so a holder can tell its own lock
+// from a later one. admit() is synchronous, so the wait blocks the thread for
+// at most waitMs rather than yielding.
+function acquireLock(lock: { path: string; breaker: string }, waitMs: number): string {
+  checkPrivate(dirname(lock.path), "cc-relay home", "directory");
+  const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
+  const deadline = performance.now() + waitMs;
   for (;;) {
-    try {
-      writeFileSync(lockPath, String(process.pid), { mode: 0o600, flag: "wx" });
-      return;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    if (clearStaleLock(lockPath)) continue;
-    if (Date.now() >= deadline) {
+    if (createExclusive(lock.path, token)) return token;
+    const holder = clearStaleLock(lock);
+    if (createExclusive(lock.path, token)) return token;
+    if (performance.now() >= deadline) {
       throw new Error(
-        `another relay session for this identity has held ${lockPath} for over ${waitMs} ms; the message was dropped rather than delivered unrecorded. If no other session is running, delete that file.`,
+        `another relay session for this identity${holder ? ` (pid ${holder})` : ""} has held ${lock.path} for over ${waitMs} ms; the message was dropped rather than delivered unrecorded. If no relay session is running, delete that file.`,
       );
     }
-    Atomics.wait(pause, 0, 0, 10);
+    Atomics.wait(pause, 0, 0, 1);
   }
 }
 
-// Stale means the pid in the file is no longer running, or the file is older
-// than LOCK_STALE_MS (this also covers a lock whose pid was never written).
-// The lock is renamed away before it is deleted, and kept only if it is
-// still the same file, so a fresh lock taken in between is not removed.
-function clearStaleLock(lockPath: string): boolean {
-  let ino: number;
-  let pid: number;
-  let age: number;
+function createExclusive(path: string, text: string): boolean {
   try {
-    const st = lstatSync(lockPath);
-    ino = st.ino;
-    age = Date.now() - st.mtimeMs;
-    pid = Number(readFileSync(lockPath, "utf8"));
+    writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+    return true;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw err;
   }
-  const gone = Number.isInteger(pid) && pid > 0 && !processRunning(pid);
-  if (!gone && age < LOCK_STALE_MS) return false;
-  const grave = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+}
+
+// Removes the lock only if it still holds this session's token. While a
+// session's pid is running nobody else removes its lock, so nothing can swap
+// the file between this read and the unlink.
+function releaseLock(path: string, token: string): void {
+  if (readLock(path)?.text === token) rmSync(path, { force: true });
+}
+
+// A lock is stale when the pid in it is not running, or is this process's own
+// (admit is synchronous, so this process never holds the lock while asking
+// for it: an own-pid lock is one a failed release left behind). A running pid
+// is never cleared, even an old one: clearing a paused holder's lock would let
+// two sessions admit the same message. Returns the pid still holding it.
+//
+// Clearing happens only while holding the breaker file, and only if the lock
+// still has the text that was judged stale, so two sessions clearing at once
+// can't remove a fresh lock taken in between.
+function clearStaleLock(lock: { path: string; breaker: string }): number | undefined {
+  const seen = readLock(lock.path);
+  if (!seen) return undefined;
+  const pid = lockPid(seen.text);
+  if (!isStale(pid, seen.age)) return pid;
+  if (!createExclusive(lock.breaker, String(process.pid))) {
+    // A breaker left by a crash mid-clear is cleared by the same rule. Two
+    // sessions doing that at once could both hold it; that needs a crash
+    // inside the few microseconds a breaker is held.
+    const breaker = readLock(lock.breaker);
+    if (breaker && isStale(lockPid(breaker.text), breaker.age)) rmSync(lock.breaker, { force: true });
+    return pid;
+  }
   try {
-    renameSync(lockPath, grave);
+    if (readLock(lock.path)?.text === seen.text) rmSync(lock.path, { force: true });
+  } finally {
+    rmSync(lock.breaker, { force: true });
+  }
+  return undefined;
+}
+
+function lockPid(text: string): number | undefined {
+  const pid = Number(text.split(":")[0]);
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+function isStale(pid: number | undefined, age: number): boolean {
+  if (pid === undefined) return age >= LOCK_NO_PID_STALE_MS;
+  return pid === process.pid || !processRunning(pid);
+}
+
+// Reads a lock file without following a symlink or blocking on a FIFO (the
+// same guards as config.ts's openPrivate). Anything but a regular file at the
+// lock path is an error naming it, rather than a hang or a bare EISDIR.
+function readLock(path: string): { text: string; age: number } | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "ELOOP") throw notALockFile(path);
     throw err;
   }
-  if (lstatSync(grave).ino !== ino) {
-    // Another process replaced the stale lock first; put its lock back.
-    renameSync(grave, lockPath);
-    return false;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw notALockFile(path);
+    const buf = Buffer.alloc(64);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return { text: buf.toString("utf8", 0, n), age: Date.now() - st.mtimeMs };
+  } finally {
+    closeSync(fd);
   }
-  rmSync(grave, { force: true });
-  return true;
+}
+
+function notALockFile(path: string): Error {
+  return new Error(`${path} is not a regular file; every message is dropped until it is deleted.`);
 }
 
 function processRunning(pid: number): boolean {

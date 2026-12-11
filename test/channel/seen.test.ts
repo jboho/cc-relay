@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { ReplayGuard } from "../../src/protocol/replay.js";
 import { seenCacheStore } from "../../src/channel/seen.js";
 import { tempHomes } from "./helpers.js";
@@ -20,6 +20,19 @@ function homeWithSeen(): string {
 
 function cacheOf(path: string): { v: number; entries: [string, number][] } {
   return JSON.parse(readFileSync(path, "utf8")) as { v: number; entries: [string, number][] };
+}
+
+const children: ReturnType<typeof spawn>[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
+});
+
+// A pid that stays running for the test: another session holding the lock.
+function runningProcess(): number {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+  children.push(child);
+  if (child.pid === undefined) throw new Error("could not start a child process");
+  return child.pid;
 }
 
 describe("seenCacheStore", () => {
@@ -112,19 +125,77 @@ describe("seenCacheStore", () => {
     expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
-  test("a lock held by a running process drops the message instead of delivering it unrecorded", () => {
+  test("a lock held by another running process drops the message, even once the lock is old", () => {
     const path = homeWithSeen();
     const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
-    writeFileSync(`${path}.lock`, String(process.pid), { mode: 0o600 });
-    expect(() => guard.admit("bob:m1", T0)).toThrow(/another relay session for this identity has held/);
+    const pid = runningProcess();
+    writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
+    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid ${pid}\\) has held`));
+    // A holder that is only paused must keep its lock, or two sessions could
+    // both admit the same message.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${path}.lock`, old, old);
+    expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
     expect(existsSync(path)).toBe(false);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${pid}:other`);
+  });
+
+  test("a lock left with this process's own pid (a failed release) is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    writeFileSync(`${path}.lock`, `${process.pid}:leftover`, { mode: 0o600 });
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  test("a session never removes a lock that is not its own", () => {
+    const path = homeWithSeen();
+    const store = seenCacheStore(path);
+    expect(() =>
+      store.locked(() => {
+        writeFileSync(`${path}.lock`, "999999:someone-else", { mode: 0o600 });
+      }),
+    ).toThrow(/was removed while this session held it/);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe("999999:someone-else");
+  });
+
+  test("a stale lock is left alone while another running session is clearing it", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
+    writeFileSync(`${path}.lock.break`, String(runningProcess()), { mode: 0o600 });
+    expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${dead}:gone`);
+  });
+
+  test("a breaker file left by a process that has exited is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
+    writeFileSync(`${path}.lock.break`, String(dead), { mode: 0o600 });
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    expect(existsSync(`${path}.lock.break`)).toBe(false);
+  });
+
+  test.each([
+    ["a dangling symlink", (p: string) => symlinkSync(`${p}.nowhere`, p)],
+    ["a directory", (p: string) => mkdirSync(p)],
+    ["a FIFO", (p: string) => expect(spawnSync("mkfifo", [p]).status).toBe(0)],
+  ])("%s at the lock path is an error naming it, not a hang", (_name, make) => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    make(`${path}.lock`);
+    expect(() => guard.admit("bob:m1", T0)).toThrow(/seen\.json\.lock is not a regular file/);
   });
 
   test("a lock left by a process that has exited is cleared", () => {
     const path = homeWithSeen();
     const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-    writeFileSync(`${path}.lock`, String(dead), { mode: 0o600 });
+    writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
     expect(guard.admit("bob:m1", T0)).toBe("new");
     expect(existsSync(`${path}.lock`)).toBe(false);
   });
