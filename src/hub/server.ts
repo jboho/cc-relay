@@ -8,7 +8,7 @@ import { peerId } from "../protocol/identity.js";
 import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
-import { pickPort } from "./port.js";
+import { pickAndBind } from "./port.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -42,7 +42,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   // otherwise surface as an uncaught throw on the first connection instead of
   // at startup; a broken clock has the same problem. A missing whois in
   // tailscale mode is worse: it wouldn't throw at all, it would just silently
-  // reject every hello, so it must be checked before pickPort/listen too.
+  // reject every hello, so it must be checked before any bind too.
   if (opts.hubId.length !== nacl.sign.publicKeyLength) {
     throw new RangeError("startHub: opts.hubId must be a 32-byte sign public key");
   }
@@ -247,14 +247,20 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     });
   }
 
-  const port = opts.port ?? (await pickPort(opts.host));
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen({ host: opts.host, port, exclusive: true }, () => {
-      http.off("error", reject);
-      resolve();
+  // With no port given, bind the hub's own server to a free one in a single
+  // step, so no other process can take the port between choosing and binding.
+  let port: number;
+  if (opts.port === undefined) port = await pickAndBind(http, opts.host);
+  else {
+    port = opts.port;
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen({ host: opts.host, port, exclusive: true }, () => {
+        http.off("error", reject);
+        resolve();
+      });
     });
-  });
+  }
 
   // Only started once listen has succeeded: starting it earlier would leak
   // the interval on a failed listen (e.g. EADDRINUSE), since close() would
