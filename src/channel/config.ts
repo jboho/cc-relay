@@ -331,12 +331,11 @@ export function loadPeers(home: string, self: Identity): StoredPeer[] {
   const raw = readJson(path, "peers file");
   // Not "run cc-relay init": init refuses once identity.json exists (setup.ts's
   // init()), so pointing here at a command that will just refuse leaves the
-  // user stuck. Recreating an empty peers file by hand and re-adding peers
-  // with `add` is the path that actually works, verified against add()'s
-  // behavior once such a file is in place.
+  // user stuck. add() recreates a missing file itself, so re-adding peers is
+  // the path that works.
   if (raw === undefined) {
     throw new ConfigError(
-      `peers file ${path} does not exist; if this machine is otherwise set up, recreate it as an empty list (write {"v":1,"peers":[]} to that path, then chmod 600 it) and re-add your peers with cc-relay add`,
+      `peers file ${path} does not exist; if this machine is otherwise set up, re-add your peers with cc-relay add, which recreates it (or write {"v":1,"peers":[]} to that path and chmod 600 it)`,
       "missing",
     );
   }

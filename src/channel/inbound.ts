@@ -11,20 +11,42 @@
 // nor \p{M} covers them. As the opening "<" this allows: fullwidth/small-form
 // ＜ U+FF1C, ﹤ U+FE64; the CJK/mathematical angle brackets 〈 U+3008,
 // 〈 U+2329, ⟨ U+27E8; the angle quotation marks ‹ U+2039, « U+00AB, ❮ U+276E;
-// and the modifier letter left arrowhead ˂ U+02C2. This does not catch
-// lookalike letters borrowed from other scripts (e.g. Cyrillic "с" for "c")
-// — a known limit.
+// and the modifier letter left arrowhead ˂ U+02C2. In the word itself this
+// also catches a hand-picked list of Cyrillic and Greek lookalike letters —
+// "<сhannel" with a Cyrillic "с" reads as a real tag to the model:
+//   c: Cyrillic с U+0441, Greek lunate sigma ϲ U+03F2
+//   h: Cyrillic һ U+04BB, Cyrillic н U+043D, Greek Η U+0397 / η U+03B7
+//   a: Cyrillic а U+0430, Greek α U+03B1
+//   n: Cyrillic н U+043D, Greek η U+03B7, Greek Ν U+039D
+//   e: Cyrillic е U+0435, Greek Ε U+0395
+//   l: Cyrillic palochka ӏ U+04CF, Cyrillic І U+0406, Greek Ι U+0399
+// It is not the full Unicode confusables set: other lookalikes (Cyrillic п,
+// Armenian, fullwidth or mathematical letters) remain a known limit.
 const INVISIBLE = "\\p{Cf}\\p{M}\\u115F\\u1160\\u3164\\uFFA0";
 const GAP = `[\\s${INVISIBLE}]*`;
-const WORD = [..."channe"].map((c) => `${c}[${INVISIBLE}]*`).join("") + "l";
+// The "iu" flags fold case in every script, so each letter is listed in one
+// case only. Folding adds a few harmless matches: Ν also takes ν, and Ι also
+// takes ι, U+1FBE and the combining mark U+0345.
+const LOOKALIKES: Record<"c" | "h" | "a" | "n" | "e" | "l", string> = {
+  c: "cсϲ",
+  h: "hһнη",
+  a: "aаα",
+  n: "nнηΝ",
+  e: "eеΕ",
+  l: "lӏІΙ",
+};
+const WORD =
+  (["c", "h", "a", "n", "n", "e"] as const).map((c) => `[${LOOKALIKES[c]}][${INVISIBLE}]*`).join("") +
+  `[${LOOKALIKES.l}]`;
 const OPEN = "[<\\uFF1C\\uFE64\\u2039\\u3008\\u2329\\u27E8\\u00AB\\u276E\\u02C2]";
 // GAP\/?GAP (two independent [.]* runs with nothing required between them)
 // is quadratic: with no "/" and no "channel" following, the engine tries every
 // split point between the two runs before giving up. Folding the slash and
 // its trailing gap into one optional group leaves a single greedy run to
 // backtrack, not two -- same matches, linear time. WORD doesn't share this
-// shape: each of its [INVISIBLE]* runs sits between two required literal
-// characters (c, h, a, n, n, e), so there's only ever one way to place it.
+// shape: each of its [INVISIBLE]* runs sits between two required letter
+// classes, so there's only ever one way to place it. The one overlap (the l
+// class's U+0345 is also in INVISIBLE) costs at most one step of backtracking.
 const TAG_RE = new RegExp(`${OPEN}(${GAP}(?:\\/${GAP})?${WORD})`, "giu");
 
 export function escapeChannelTags(text: string): string {

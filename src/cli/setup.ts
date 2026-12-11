@@ -21,6 +21,7 @@ import {
   saveHub,
   saveLink,
   savePeers,
+  type StoredPeer,
   validateHub,
   validatePeers,
   writeIdentity,
@@ -159,7 +160,17 @@ export function add(io: Io, opts: AddOptions): number {
     return 1;
   }
   const self = loadIdentity(home);
-  const peers = loadPeers(home, self);
+  // Only add recovers a missing peers.json: start from an empty list and let
+  // savePeers below create it (mode 0600) with the new peer. Any other load
+  // error (corrupt, loose permissions) still stops here, so a damaged file is
+  // never overwritten, and other commands keep loadPeers' "missing" error.
+  let peers: StoredPeer[];
+  try {
+    peers = loadPeers(home, self);
+  } catch (err) {
+    if (err instanceof ConfigError && err.code === "missing") peers = [];
+    else throw err;
+  }
   const hub = loadHub(home);
   if (hub?.mode === "tailscale" && opts.tailscaleLogin === undefined) {
     throw new UsageError("this hub runs in tailscale mode: pass --tailscale-login <the peer's Tailscale login>");
