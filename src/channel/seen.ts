@@ -7,8 +7,10 @@
 // Missing file starts empty (a fresh machine); a damaged file fails closed:
 // the channel refuses to start, because starting with an empty cache would
 // silently reopen the replay window for everything it forgot.
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { type SeenEntry, type SeenStore } from "../protocol/replay.js";
-import { ConfigError, readJson, writeJsonAtomic } from "./config.js";
+import { ConfigError, checkPrivate, readJson, writeJsonAtomic } from "./config.js";
 import { z } from "zod";
 
 // The writer never saves more than the guard's 10,000-entry cap, or the same
@@ -29,9 +31,25 @@ const SeenFileSchema = z
 const REMEDY =
   " To reset it, stop every relay session for this identity, wait 10 minutes, then delete the file.";
 
-export function seenCacheStore(path: string): SeenStore {
+// A holder keeps the lock for one read and one write of a file of at most
+// 10,000 entries, so a wait of 2 s means something is wrong, and a lock older
+// than 10 s was left by a process that died while holding it.
+const LOCK_WAIT_MS = 2_000;
+const LOCK_STALE_MS = 10_000;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {}): SeenStore {
   const what = "seen-message cache file";
+  const lockPath = `${path}.lock`;
   return {
+    locked<T>(fn: () => T): T {
+      acquireLock(lockPath, opts.lockWaitMs ?? LOCK_WAIT_MS);
+      try {
+        return fn();
+      } finally {
+        rmSync(lockPath, { force: true });
+      }
+    },
     load(): readonly SeenEntry[] {
       let raw: unknown;
       try {
@@ -62,4 +80,72 @@ export function seenCacheStore(path: string): SeenStore {
       writeJsonAtomic(path, { v: 1, entries });
     },
   };
+}
+
+// The lock is a file created with O_EXCL ("wx"), which only one process can
+// do at a time, holding the creator's pid. admit() is synchronous, so the
+// wait blocks the thread for at most lockWaitMs rather than yielding.
+function acquireLock(lockPath: string, waitMs: number): void {
+  checkPrivate(dirname(lockPath), "cc-relay home", "directory");
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      writeFileSync(lockPath, String(process.pid), { mode: 0o600, flag: "wx" });
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    if (clearStaleLock(lockPath)) continue;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `another relay session for this identity has held ${lockPath} for over ${waitMs} ms; the message was dropped rather than delivered unrecorded. If no other session is running, delete that file.`,
+      );
+    }
+    Atomics.wait(pause, 0, 0, 10);
+  }
+}
+
+// Stale means the pid in the file is no longer running, or the file is older
+// than LOCK_STALE_MS (this also covers a lock whose pid was never written).
+// The lock is renamed away before it is deleted, and kept only if it is
+// still the same file, so a fresh lock taken in between is not removed.
+function clearStaleLock(lockPath: string): boolean {
+  let ino: number;
+  let pid: number;
+  let age: number;
+  try {
+    const st = lstatSync(lockPath);
+    ino = st.ino;
+    age = Date.now() - st.mtimeMs;
+    pid = Number(readFileSync(lockPath, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw err;
+  }
+  const gone = Number.isInteger(pid) && pid > 0 && !processRunning(pid);
+  if (!gone && age < LOCK_STALE_MS) return false;
+  const grave = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+  try {
+    renameSync(lockPath, grave);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw err;
+  }
+  if (lstatSync(grave).ino !== ino) {
+    // Another process replaced the stale lock first; put its lock back.
+    renameSync(grave, lockPath);
+    return false;
+  }
+  rmSync(grave, { force: true });
+  return true;
+}
+
+function processRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to another user.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }

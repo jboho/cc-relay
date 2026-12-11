@@ -51,6 +51,15 @@ describe("ReplayGuard", () => {
   });
 });
 
+test("an expired entry stuck behind a later-expiring one does not make the cache full", () => {
+  // The clock went back between the two admits, so "a" expires before "x"
+  // and prune(), which stops at the first live entry, keeps it.
+  const guard = new ReplayGuard(1000, 2);
+  expect(guard.admit("x", 5000)).toBe("new");
+  expect(guard.admit("a", 0)).toBe("new");
+  expect(guard.admit("b", 1500)).toBe("new");
+});
+
 describe("ReplayGuard with a store", () => {
   // A stand-in for the on-disk cache in test/channel/seen.test.ts, here so
   // the guard's own store contract is exercised without the file layer.
@@ -104,14 +113,31 @@ describe("ReplayGuard with a store", () => {
     expect(guard.admit("b", 1000)).toBe("new");
   });
 
-  test("an expired entry stuck behind a later-expiring one does not make the cache full", () => {
-    // "late" was saved while the clock ran ahead, so "a" (admitted after it)
-    // expires first and prune(), which stops at the first live entry, keeps it.
-    const { store } = memoryStore([["late", 5000]]);
-    const guard = new ReplayGuard(1000, 2, store);
+  test("re-reads the store on every admit, so a key another writer saved is refused", () => {
+    const { store } = memoryStore([]);
+    const one = new ReplayGuard(1000, 100, store);
+    const two = new ReplayGuard(1000, 100, store);
+    expect(one.admit("a", 0)).toBe("new");
+    expect(two.admit("a", 10)).toBe("seen");
+    expect(two.admit("b", 20)).toBe("new");
+    expect(one.admit("b", 30)).toBe("seen");
+  });
+
+  test("runs the load, check and save inside the store's lock", () => {
+    const calls: string[] = [];
+    const guard = new ReplayGuard(1000, 100, {
+      load: () => (calls.push("load"), []),
+      save: () => void calls.push("save"),
+      locked: (fn) => {
+        calls.push("lock");
+        const r = fn();
+        calls.push("unlock");
+        return r;
+      },
+    });
+    calls.length = 0;
     expect(guard.admit("a", 0)).toBe("new");
-    expect(guard.admit("b", 1500)).toBe("new");
-    expect(guard.admit("late", 1500)).toBe("seen");
+    expect(calls).toEqual(["lock", "load", "save", "unlock"]);
   });
 
   test("refuses to start from a store that holds more keys than maxEntries", () => {

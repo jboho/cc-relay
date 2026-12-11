@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { ReplayGuard } from "../../src/protocol/replay.js";
@@ -97,6 +98,53 @@ describe("seenCacheStore", () => {
     expect(() => new ReplayGuard(TTL, 10_000, seenCacheStore(path))).toThrow(
       expect.objectContaining({ code: "invalid", message: expect.stringMatching(/stop every relay session.*wait 10 minutes, then delete the file/) }),
     );
+  });
+
+  test("two sessions on one file refuse each other's messages and keep each other's entries", () => {
+    const path = homeWithSeen();
+    const one = new ReplayGuard(TTL, 100, seenCacheStore(path));
+    const two = new ReplayGuard(TTL, 100, seenCacheStore(path));
+    expect(one.admit("bob:m1", T0)).toBe("new");
+    expect(two.admit("bob:m1", T0 + 1)).toBe("seen");
+    expect(two.admit("bob:m2", T0 + 2)).toBe("new");
+    expect(one.admit("bob:m2", T0 + 3)).toBe("seen");
+    expect(cacheOf(path).entries.map(([key]) => key).sort()).toEqual(["bob:m1", "bob:m2"]);
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  test("a lock held by a running process drops the message instead of delivering it unrecorded", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    writeFileSync(`${path}.lock`, String(process.pid), { mode: 0o600 });
+    expect(() => guard.admit("bob:m1", T0)).toThrow(/another relay session for this identity has held/);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("a lock left by a process that has exited is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${path}.lock`, String(dead), { mode: 0o600 });
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  test("a lock file with no pid is cleared once it is older than 10 seconds, not before", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    writeFileSync(`${path}.lock`, "", { mode: 0o600 });
+    expect(() => guard.admit("bob:m1", T0)).toThrow(/held/);
+    const old = new Date(Date.now() - 11_000);
+    utimesSync(`${path}.lock`, old, old);
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+  });
+
+  test("the lock is released when an admit throws", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path));
+    mkdirSync(path);
+    expect(() => guard.admit("bob:m1", T0)).toThrow();
+    expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
   test("a saved cache reloads round-trip, and pruned entries drop out of the file", () => {
