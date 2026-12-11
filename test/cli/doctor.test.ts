@@ -8,9 +8,10 @@ import { doctor, type DoctorDeps, GRANT_PROBE_PORTS, runChecks } from "../../src
 import { canConnect, parseSntp, probeHub } from "../../src/cli/probe.js";
 import { channel, hub } from "../../src/cli/run.js";
 import { add, card, init } from "../../src/cli/setup.js";
-import { loadHub, loadIdentity, loadLink, paths, saveHub, saveLink } from "../../src/channel/config.js";
+import { loadHub, loadIdentity, loadLink, loadPeers, paths, saveHub, saveLink } from "../../src/channel/config.js";
 import type { ProcLookup } from "../../src/channel/launch.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
+import { toB64u } from "../../src/protocol/encoding.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
 import { tempHomes } from "../channel/helpers.js";
 import { fakeIo } from "./helpers.js";
@@ -231,6 +232,42 @@ describe("doctor", () => {
   ] as const)("a clock offset of %s s is %s", async (offset, status) => {
     const { guestHome } = await pair({ startHub: false });
     expect((await byName(guestHome, healthy({ clockOffset: async () => offset }))).clock?.status).toBe(status);
+  });
+
+  test("a reserved alias left in peers.json by hand warns by name with the fix, and the file still loads", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const p = paths(guestHome).peers;
+    const raw = JSON.parse(readFileSync(p, "utf8"));
+    raw.peers[0].alias = "claude";
+    writeFileSync(p, JSON.stringify(raw));
+    // Loading must be unchanged: the file still parses and resolves.
+    expect(loadPeers(guestHome, loadIdentity(guestHome))).toHaveLength(1);
+    const checks = await byName(guestHome, healthy({ probe: async () => "ok" }));
+    expect(checks.peers).toMatchObject({
+      status: "WARN",
+      detail:
+        "1: claude; reserved alias: claude; run cc-relay remove claude, then add that peer again from a new card with another alias",
+    });
+    expect(checks.hub?.status).toBe("PASS");
+  });
+
+  test("every reserved alias is named, and only those, when several are in the file", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const a = generateIdentity("x");
+    const b = generateIdentity("y");
+    const p = paths(guestHome).peers;
+    const raw = JSON.parse(readFileSync(p, "utf8"));
+    raw.peers.push(
+      { alias: "user", signPub: toB64u(a.signPub), boxPub: toB64u(a.boxPub) },
+      { alias: "claude", signPub: toB64u(b.signPub), boxPub: toB64u(b.boxPub) },
+    );
+    writeFileSync(p, JSON.stringify(raw));
+    const checks = await byName(guestHome, healthy());
+    expect(checks.peers).toMatchObject({
+      status: "WARN",
+      detail:
+        "3: alice, user, claude; reserved aliases: user, claude; run cc-relay remove user, cc-relay remove claude, then add those peers again from a new card with another alias",
+    });
   });
 
   test("a readable home or a missing identity fails, and later checks skip instead of crashing", async () => {
