@@ -160,6 +160,9 @@ export async function channel(io: Io, deps: ChannelRunDeps = {}): Promise<number
     settingsPath: paths(home).settings,
     now: Date.now,
     log: io.err,
+    // Persist the seen-message cache so a restart (forced by the hub or a
+    // crash) can't reopen the replay window for the last ~10 minutes.
+    seenPath: paths(home).seen,
   });
   deliver = created.deliver;
   await created.server.connect(deps.transport ?? new StdioServerTransport());

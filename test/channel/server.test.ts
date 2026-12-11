@@ -1,6 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, test } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
 import { z } from "zod";
 import type { SendResult } from "../../src/channel/client.js";
 import { makePeer } from "../../src/channel/config.js";
@@ -25,6 +28,10 @@ interface Notification {
   meta: Record<string, string>;
 }
 
+// The seen-file tests share one temp dir (a 0700 "home") that afterAll removes.
+const seenRoot = mkdtempSync(join(tmpdir(), "cc-relay-server-seen-"));
+afterAll(() => rmSync(seenRoot, { recursive: true, force: true }));
+
 async function setup(
   opts: {
     launch?: LaunchCheck;
@@ -32,6 +39,7 @@ async function setup(
     peers?: ReturnType<typeof makePeer>[];
     hubState?: "connecting" | "ready" | "superseded" | "closed";
     settingsPath?: string;
+    seenPath?: string;
   } = {},
 ) {
   const sent: { to: string; sealed: Sealed }[] = [];
@@ -52,6 +60,7 @@ async function setup(
     settingsPath: opts.settingsPath ?? SETTINGS_PATH,
     now: () => NOW,
     log: (l) => logs.push(l),
+    ...(opts.seenPath !== undefined ? { seenPath: opts.seenPath } : {}),
   });
   const client = new Client({ name: "test", version: "0" });
   const notes: Notification[] = [];
@@ -290,6 +299,46 @@ describe("inbound", () => {
     await settle();
     expect(notes).toHaveLength(1);
     expect(logs[0]).toContain("replay");
+  });
+
+  test("a restart (a fresh server on the same seen file) still refuses a replay", async () => {
+    const seenPath = join(seenRoot, "restart-seen.json");
+    const before = await setup({ seenPath });
+    const frame = fromBob("sent before the restart");
+    await before.deliver(frame);
+    await before.deliver(frame);
+    await settle();
+    expect(before.notes).toHaveLength(1);
+    expect(before.logs[0]).toContain("replay");
+    // A fresh server on the same file is the restart. Without persistence its
+    // cache is empty here and the replay shows up as new.
+    const after = await setup({ seenPath });
+    await after.deliver(frame);
+    await settle();
+    expect(after.notes).toHaveLength(0);
+    expect(after.logs[0]).toContain("replay");
+    // A genuinely new message still goes through after the restart.
+    await after.deliver(fromBob("sent after the restart"));
+    await settle();
+    expect(after.notes).toHaveLength(1);
+  });
+
+  test("a damaged seen file makes the channel refuse to start, not start empty", async () => {
+    const seenPath = join(seenRoot, "damaged-seen.json");
+    writeFileSync(seenPath, "not a cache", { mode: 0o600 });
+    const hub = { state: "ready" as const, send: async () => ({ ok: true as const }) };
+    expect(() =>
+      createChannelServer({
+        identity: alice,
+        peers: [bob],
+        hub,
+        launch: () => OK,
+        settingsPath: SETTINGS_PATH,
+        now: () => NOW,
+        log: () => {},
+        seenPath,
+      }),
+    ).toThrow(/damaged/);
   });
 
   test(`more than ${INBOUND_PER_MIN} a minute: one notice, then silence`, async () => {
