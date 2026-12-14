@@ -47,8 +47,8 @@ describe("escapeChannelTags", () => {
     ["˂/channel", "&lt;/channel"], // U+02C2 modifier letter left arrowhead as the opening bracket
     ["<ᅟ/channel>", "&lt;ᅟ/channel>"], // U+115F Hangul choseong filler right after <
     ["<ᅠ/channel>", "&lt;ᅠ/channel>"], // U+1160 Hangul jungseong filler right after <
-    ["<ㅤ/channel>", "&lt;ㅤ/channel>"], // U+3164 Hangul filler right after <
-    ["<ﾠ/channel>", "&lt;ﾠ/channel>"], // U+FFA0 halfwidth Hangul filler right after <
+    ["<ㅤ/channel>", "&lt;ᅠ/channel>"], // U+3164 Hangul filler folds to ᅠ under NFKC
+    ["<ﾠ/channel>", "&lt;ᅠ/channel>"], // U+FFA0 halfwidth Hangul filler folds to ᅠ under NFKC
     ["</chanᅟnel>", "&lt;/chanᅟnel>"], // Hangul filler inside the word
   ])("escapes the guillemet/arrowhead/Hangul-filler bypass %j", (input, output) => {
     expect(escapeChannelTags(input)).toBe(output);
@@ -58,7 +58,7 @@ describe("escapeChannelTags", () => {
     ["<сhannel>", "&lt;сhannel>"], // Cyrillic "с" for c
     ["</сhannel>", "&lt;/сhannel>"],
     ["<Сhannel>", "&lt;Сhannel>"], // Cyrillic capital "С"
-    ["<ϲhannel>", "&lt;ϲhannel>"], // Greek lunate sigma "ϲ"
+    ["<ϲhannel>", "&lt;ςhannel>"], // Greek lunate sigma ϲ folds to ς under NFKC
     ["<cнannel>"], // Cyrillic "н" for h
     ["<cһannel>"], // Cyrillic "һ" (shha) for h
     ["<channеl>"], // Cyrillic "е" for e
@@ -71,12 +71,36 @@ describe("escapeChannelTags", () => {
     ["</ch​аnnel>", "&lt;/ch​аnnel>"], // a gap next to a lookalike letter
     ["<\u200bс\u200bh\u200ba\u200bn\u200bn\u200be\u200bl>", "&lt;\u200bс\u200bh\u200ba\u200bn\u200bn\u200be\u200bl>"], // same gaps allowed as the plain word
     ["\uff1cсhannel", "&lt;сhannel"], // lookalike "<" and lookalike letters together
+    ["<cпannel>"], // Cyrillic pe for h
+    ["<chanпel>"], // Cyrillic pe for n
+    ["<cհannel>"], // Armenian hah for h
+    ["<chաnnel>"], // Armenian ayb for a
+    ["<chanնel>"], // Armenian nun for n
+    ["<channեl>"], // Armenian ech for e
+    ["<channeլ>"], // Armenian cheh for l
+    ["<CHANNEI>"], // Latin capital I for l
+    ["<channe1>"], // digit one for l
   ])("escapes the lookalike-letter bypass %j", (input, output = `&lt;${input.slice(1)}`) => {
+    expect(escapeChannelTags(input)).toBe(output);
+  });
+
+  test.each([
+    ["<ｃhannel>", "&lt;channel>"], // fullwidth c folds to c under NFKC
+    ["<𝐜hannel>", "&lt;channel>"], // mathematical small c folds to c
+    ["<ςhannel>", "&lt;ςhannel>"], // Greek small final sigma (final form of sigma)
+  ])("escapes the NFKC lookalike %j", (input, output) => {
     expect(escapeChannelTags(input)).toBe(output);
   });
 
   test("leaves ordinary Cyrillic and Greek words alone", () => {
     expect(escapeChannelTags("соседи λόγο точка")).toBe("соседи λόγο точка");
+  });
+
+  test("leaves Russian and Greek sentences that do not spell channel alone", () => {
+    const russian = "Соседи, точка: канал — не сейчас.";
+    expect(escapeChannelTags(russian)).toBe(russian);
+    const greek = "Μόγο σημείου, ο κανάλι — οχί τόρα.";
+    expect(escapeChannelTags(greek)).toBe(greek);
   });
 
   test("does not change an already-covered plain sequence a later task asserts", () => {
@@ -99,6 +123,11 @@ describe("escapeChannelTags", () => {
   // under vitest's timeout, and unchanged, since none of these ever spell out
   // "channel".
   test("a long run of gap characters with no channel word after it does not stall", () => {
+    // Fullwidth letters fold to ASCII under NFKC but still must not match:
+    const fullwidth = "<" + "ａ".repeat(16000); // fullwidth a, x16000
+    expect(escapeChannelTags(fullwidth)).toBe(fullwidth.normalize("NFKC"));
+    const fullword = "<" + "ｃhannel";
+    expect(escapeChannelTags(fullword)).toBe("&lt;channel"); // no closing bracket in the input
     const start = performance.now();
     const combining = "<" + "́".repeat(16000);
     expect(escapeChannelTags(combining)).toBe(combining);
