@@ -35,6 +35,16 @@ function runningProcess(): number {
   return child.pid;
 }
 
+// The pid's start time, read the same way the store reads it (ps prints local
+// time and Date.parse assumes it), so a test can pick a lock age the holder
+// provably predates. undefined when ps can't be asked.
+function pidStart(pid: number): number | undefined {
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  if (out.error || out.status !== 0) return undefined;
+  const start = Date.parse(out.stdout.trim());
+  return Number.isNaN(start) ? undefined : start;
+}
+
 describe("seenCacheStore", () => {
   test("a missing file starts empty", () => {
     expect(seenCacheStore(homeWithSeen()).load()).toEqual([]);
@@ -125,19 +135,35 @@ describe("seenCacheStore", () => {
     expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
-  test("a lock held by another running process drops the message, even once the lock is old", () => {
+  test("a lock whose pid started before the lock was written is kept, even when old", () => {
     const path = homeWithSeen();
     const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    // pid 1 (launchd/init) has been up since boot, long before this lock was
+    // written, so it can only be a live holder. A holder that is only paused
+    // must keep its lock, or two sessions could both admit the same message.
+    writeFileSync(`${path}.lock`, "1:other", { mode: 0o600 });
+    // Backdate only as far back as pid 1 has been running, so the lock is old
+    // while its holder still provably started before the write.
+    const boot = pidStart(1);
+    const age = boot === undefined ? 60_000 : Math.min(60_000, (Date.now() - boot) / 2);
+    const old = new Date(Date.now() - age);
+    utimesSync(`${path}.lock`, old, old);
+    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid 1\\) has held`));
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe("1:other");
+  });
+
+  test("a lock whose pid is running but started after the lock was written is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    // The session that wrote the lock died holding it, and the OS later gave
+    // its pid to an unrelated process, which cannot be the writer.
     const pid = runningProcess();
     writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
-    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid ${pid}\\) has held`));
-    // A holder that is only paused must keep its lock, or two sessions could
-    // both admit the same message.
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${path}.lock`, old, old);
-    expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
-    expect(existsSync(path)).toBe(false);
-    expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${pid}:other`);
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
   test("a lock left with this process's own pid (a failed release) is cleared", () => {
@@ -167,6 +193,20 @@ describe("seenCacheStore", () => {
     writeFileSync(`${path}.lock.break`, String(runningProcess()), { mode: 0o600 });
     expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
     expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${dead}:gone`);
+  });
+
+  test("a breaker file whose pid is running but started after it was written is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
+    const pid = runningProcess();
+    writeFileSync(`${path}.lock.break`, String(pid), { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${path}.lock.break`, old, old);
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    expect(existsSync(`${path}.lock.break`)).toBe(false);
   });
 
   test("a breaker file left by a process that has exited is cleared", () => {
