@@ -1,9 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 import type { SendResult } from "../../src/channel/client.js";
 import { makePeer } from "../../src/channel/config.js";
@@ -14,6 +15,9 @@ import { fingerprint } from "../../src/protocol/card.js";
 import { newMessageId, open, type Sealed, seal } from "../../src/protocol/envelope.js";
 import { generateIdentity, type Identity, peerId } from "../../src/protocol/identity.js";
 import type { InboundFrame } from "../../src/protocol/receive.js";
+import { SEEN_TTL_MS } from "../../src/protocol/receive.js";
+import { ReplayGuard } from "../../src/protocol/replay.js";
+import { seenCacheStore } from "../../src/channel/seen.js";
 
 const alice = generateIdentity("alice");
 const bobId = generateIdentity("bob");
@@ -32,6 +36,18 @@ interface Notification {
 const seenRoot = mkdtempSync(join(tmpdir(), "cc-relay-server-seen-"));
 afterAll(() => rmSync(seenRoot, { recursive: true, force: true }));
 
+// A pid that stays running for the test: another session holding the lock.
+const children: ReturnType<typeof spawn>[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
+});
+function runningProcess(): number {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+  children.push(child);
+  if (child.pid === undefined) throw new Error("could not start a child process");
+  return child.pid;
+}
+
 async function setup(
   opts: {
     launch?: LaunchCheck;
@@ -40,6 +56,10 @@ async function setup(
     hubState?: "connecting" | "ready" | "superseded" | "closed";
     settingsPath?: string;
     seenPath?: string;
+    // A live clock the test controls, for the quiet periods the channel times.
+    now?: () => number;
+    // The lock wait of the seen store, so a lock-drop test doesn't take seconds.
+    lockWaitMs?: number;
   } = {},
 ) {
   const sent: { to: string; sealed: Sealed }[] = [];
@@ -52,15 +72,19 @@ async function setup(
     },
   };
   let launch = opts.launch ?? OK;
+  const seenStore =
+    opts.seenPath !== undefined
+      ? seenCacheStore(opts.seenPath, ...(opts.lockWaitMs !== undefined ? [{ lockWaitMs: opts.lockWaitMs }] : []))
+      : undefined;
   const { server, deliver } = createChannelServer({
     identity: alice,
     peers: opts.peers ?? [bob],
     hub,
     launch: () => launch,
     settingsPath: opts.settingsPath ?? SETTINGS_PATH,
-    now: () => NOW,
+    now: opts.now ?? (() => NOW),
     log: (l) => logs.push(l),
-    ...(opts.seenPath !== undefined ? { seenPath: opts.seenPath } : {}),
+    ...(seenStore !== undefined ? { replay: new ReplayGuard(SEEN_TTL_MS, undefined, seenStore) } : {}),
   });
   const client = new Client({ name: "test", version: "0" });
   const notes: Notification[] = [];
@@ -347,6 +371,42 @@ describe("inbound", () => {
     await settle();
     expect(notes).toHaveLength(INBOUND_PER_MIN + 1);
     expect(notes.at(-1)?.meta).toEqual({ notice: "rate_limited" });
+  });
+
+  test("a seen cache damaged mid-session drops messages and is reported to the session once per quiet period", async () => {
+    const seenPath = join(seenRoot, "damaged-mid-seen.json");
+    let now = NOW;
+    const { deliver, notes, logs } = await setup({ seenPath, now: () => now });
+    writeFileSync(seenPath, "not a cache", { mode: 0o600 });
+    await deliver(fromBob("m1"));
+    await settle();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.meta).toEqual({ notice: "seen_cache" });
+    expect(notes[0]?.content).toContain(seenPath);
+    expect(notes[0]?.content).toMatch(/wait 10 minutes/);
+    // A second drop inside the quiet period is logged, but not noticed again.
+    await deliver(fromBob("m2"));
+    await settle();
+    expect(notes).toHaveLength(1);
+    expect(logs).toHaveLength(2);
+    // After the quiet period passes, a further drop is noticed again.
+    now += 5 * 60_000 + 1;
+    await deliver(fromBob("m3", { ts: now }));
+    await settle();
+    expect(notes).toHaveLength(2);
+  });
+
+  test("a lock that never frees drops messages and is reported to the session, naming the lock file", async () => {
+    const seenPath = join(seenRoot, "stuck-lock-seen.json");
+    const { deliver, notes } = await setup({ seenPath, lockWaitMs: 50 });
+    const pid = runningProcess();
+    writeFileSync(`${seenPath}.lock`, `${pid}:other`, { mode: 0o600 });
+    await deliver(fromBob("m1"));
+    await settle();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.meta).toEqual({ notice: "seen_cache" });
+    expect(notes[0]?.content).toContain(`${seenPath}.lock`);
+    expect(notes[0]?.content).toContain("delete that file");
   });
 });
 

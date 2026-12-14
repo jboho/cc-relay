@@ -7,8 +7,8 @@ import { acceptInbound, type InboundFrame, SEEN_TTL_MS } from "../protocol/recei
 import { ReplayGuard } from "../protocol/replay.js";
 import type { HubClient, HubState, SendResult } from "./client.js";
 import { type StoredPeer, peerMap } from "./config.js";
-import { channelNotification, InboundGate, rateLimitNotice } from "./inbound.js";
-import { seenCacheStore } from "./seen.js";
+import { channelNotification, InboundGate, rateLimitNotice, seenCacheNotice } from "./inbound.js";
+import { seenCacheProblem, seenCacheStore } from "./seen.js";
 import type { LaunchCheck } from "./launch.js";
 import { sealFor } from "./outbound.js";
 import { shellQuote } from "../shell-quote.js";
@@ -43,6 +43,11 @@ export interface ChannelDeps {
 }
 
 const SendArgs = z.object({ to: z.string().regex(ALIAS_RE), text: z.string().min(1) }).strict();
+
+// A seen-cache problem (a lock that never frees, or a damaged cache file)
+// drops every incoming message while it lasts. The session is told at most
+// this often, so a stuck channel doesn't nag on every message.
+const SEEN_NOTICE_QUIET_MS = 5 * 60_000;
 
 const text = (t: string): CallToolResult => ({ content: [{ type: "text", text: t }] });
 const fail = (t: string): CallToolResult => ({ content: [{ type: "text", text: t }], isError: true });
@@ -87,6 +92,7 @@ export function createChannelServer(deps: ChannelDeps): { server: Server; delive
   const replay =
     deps.replay ??
     (deps.seenPath !== undefined ? new ReplayGuard(SEEN_TTL_MS, undefined, seenCacheStore(deps.seenPath)) : new ReplayGuard(SEEN_TTL_MS));
+  let lastSeenNotice = -Infinity;
 
   const server = new Server(
     { name: "cc-relay", version: "0.1.0" },
@@ -187,6 +193,23 @@ export function createChannelServer(deps: ChannelDeps): { server: Server; delive
       // but this catch also runs for wiring bugs (e.g. a non-finite clock) where that
       // guarantee doesn't hold, so from is coerced defensively rather than assumed.
       deps.log(`cc-relay: could not deliver a message from ${String(frame.from).slice(0, 8)}…: ${detail}`);
+      // A seen-cache problem keeps dropping messages with the only trace in
+      // the log; tell the session too, at most once per quiet period, with the
+      // file and the fix (the error message already names both). The notice
+      // must not turn this catch into a rejection of the dropped deliver().
+      const problem = seenCacheProblem(err);
+      if (problem !== undefined) {
+        const t = deps.now();
+        if (Number.isFinite(t) && t - lastSeenNotice >= SEEN_NOTICE_QUIET_MS) {
+          lastSeenNotice = t;
+          try {
+            await server.notification(seenCacheNotice(problem));
+          } catch {
+            // The transport is closing or closed; the next drop after the
+            // quiet period tries again.
+          }
+        }
+      }
     }
   }
 
