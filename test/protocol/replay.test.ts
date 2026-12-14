@@ -42,6 +42,20 @@ describe("ReplayGuard", () => {
     expect(() => new ReplayGuard(1000, Number.NaN)).toThrow(RangeError);
   });
 
+  test("has() answers without recording anything", () => {
+    const guard = new ReplayGuard(1000);
+    expect(guard.has("a", 0)).toBe(false);
+    expect(guard.size).toBe(0);
+    expect(guard.checkAndRemember("a", 0)).toBe(true);
+    expect(guard.has("a", 1)).toBe(true);
+    expect(guard.has("b", 1)).toBe(false);
+    expect(guard.size).toBe(1);
+    // After the TTL the peek prunes the entry like admit would, so a caller
+    // that peeks then admits isn't left with a stale "seen".
+    expect(guard.has("a", 1001)).toBe(false);
+    expect(guard.admit("a", 1001)).toBe("new");
+  });
+
   test("admit tells a repeat apart from a full cache", () => {
     const guard = new ReplayGuard(1000, 1);
     expect(guard.admit("a", 0)).toBe("new");
