@@ -227,6 +227,27 @@ describe("Handshake: tailscale mode", () => {
     expect(await matched.onHello(helloAs(alice, alice, nonce))).not.toBeNull();
   });
 
+  test("a replayed valid hello is refused before whois, so whois runs once per nonce", async () => {
+    const guard = new ReplayGuard(HELLO_NONCE_TTL_MS);
+    const calls: string[] = [];
+    const whois = {
+      loginFor: async () => (calls.push("whois"), "alice@example.com"),
+    };
+    const d = deps({ mode: "tailscale", helloNonces: guard, whois });
+    const captured = hello(alice);
+
+    // A captured valid hello can otherwise be replayed once per connection
+    // for its whole 60 s skew window, and each replay costs a `tailscale
+    // whois` process spawn. The pre-whois nonce peek must refuse the replay
+    // without recording anything new.
+    expect(await new Handshake(d).onHello(captured)).not.toBeNull();
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(calls).toEqual(["whois"]);
+    // Peeked but not newly recorded by the replays.
+    expect(guard.size).toBe(1);
+  });
+
   test("a second hello during an in-flight whois keeps the handshake failed", async () => {
     let release!: (login: string | null) => void;
     const whois = { loginFor: () => new Promise<string | null>((resolve) => (release = resolve)) };

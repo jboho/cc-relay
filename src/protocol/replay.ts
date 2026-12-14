@@ -86,6 +86,24 @@ export class ReplayGuard {
     return "new";
   }
 
+  // Whether a key is currently remembered, WITHOUT recording it. Lets a
+  // caller refuse a known key before doing expensive follow-up work while
+  // admit() stays the only path that records, so the cache still fills only
+  // with keys a caller deliberately remembered.
+  has(key: string, now: number): boolean {
+    const step = (): boolean => {
+      this.prune(now);
+      return this.expiries.has(key);
+    };
+    const store = this.store;
+    if (!store) return step();
+    // Same store discipline as admit(): another session may have remembered
+    // this key since our last look, so re-read before answering.
+    if (store.locked) return store.locked(step);
+    this.restore(store.load());
+    return step();
+  }
+
   checkAndRemember(key: string, now: number): boolean {
     return this.admit(key, now) === "new";
   }

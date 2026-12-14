@@ -77,6 +77,14 @@ export class Handshake {
     if (!verifyHello(peer.signPub, deps.hubId, frame.ts, nonce, sig)) return this.fail();
     if (Math.abs(this.clock() - frame.ts) > HELLO_SKEW_MS) return this.fail();
 
+    // Refuse a replayed nonce BEFORE whois, without recording it: each
+    // tailscale whois is a process spawn, so a captured valid hello replayed
+    // many times within its 60 s skew window must not be able to start one
+    // per connection. Peeking here changes nothing about what the cache
+    // records — admit() below stays the only recorder, so invalid hellos
+    // still can't fill it (that's why it runs last).
+    if (deps.helloNonces.has(`${peer.id}:${frame.nonce}`, this.clock())) return this.fail();
+
     if (deps.mode === "tailscale") {
       if (!deps.whois || !peer.tailscaleLogin) return this.fail();
       let login: string | null;
