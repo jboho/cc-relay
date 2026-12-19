@@ -9,6 +9,7 @@ import { ReplayGuard } from "../protocol/replay.js";
 import { type HubMode, validateBind } from "./bind.js";
 import { type AllowedPeer, Handshake, HELLO_NONCE_TTL_MS } from "./handshake.js";
 import { pickAndBind } from "./port.js";
+import { ConnectionRateLimiter } from "./rate-limit.js";
 import { type Conn, Router } from "./router.js";
 import type { Whois } from "./whois.js";
 
@@ -25,6 +26,8 @@ export interface HubOptions {
   now?: () => number;
   authTimeoutMs?: number;
   maxPending?: number;
+  maxConnectionsPerWindow?: number;
+  connectionWindowMs?: number;
   pingIntervalMs?: number;
 }
 
@@ -59,6 +62,12 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   if (opts.mode === "tailscale" && !opts.whois) {
     throw new RangeError("startHub: opts.whois is required in tailscale mode");
   }
+  // 10 per 10 s from one address bounds a forger to about one signature check
+  // per second, while an honest peer's reconnects (retry backoff from 500 ms,
+  // a network blip) stay well below it. Every session on one host shares that
+  // host's address, so a hub restart with more than 10 sessions on one machine
+  // turns some reconnects away for a few seconds; they retry.
+  const rateLimiter = new ConnectionRateLimiter(opts.maxConnectionsPerWindow ?? 10, opts.connectionWindowMs ?? 10_000);
   // The allowlist is trusted config, but it's still hand-assembled by our own
   // callers, and Handshake/Router each only look at part of it: Handshake
   // looks a peer up by the map key and authenticates as peer.id; Router's
@@ -96,6 +105,10 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   const router = new Router(new Set(Array.from(opts.allow.values(), (peer) => peer.id)), now);
   const authed = new Map<WebSocket, { alive: boolean }>();
   let pending = 0;
+  // Nonces of hellos whose whois is still running. The replay cache records a
+  // hello only after whois, so without this, hellos sent at the same moment
+  // with one captured nonce would each start a whois.
+  const helloInFlight = new Set<string>();
 
   // Plain HTTP and wrong paths get the same bare 404 as any closed service:
   // no Server or Date header, nothing that identifies the hub.
@@ -136,6 +149,13 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
       socket.end(RAW_404, () => socket.destroy());
       return;
     }
+    // Over the per-address rate limit, drop before the upgrade, so these
+    // connections cost no signature check, and checked before the pending
+    // cap so one address can't fill the slots other peers need.
+    if (!rateLimiter.admit(req.socket.remoteAddress ?? "unknown", now())) {
+      socket.destroy();
+      return;
+    }
     // Over the cap, drop before the upgrade so the client never sees an open.
     if (pending >= maxPending) {
       socket.destroy();
@@ -166,6 +186,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
       hubId: opts.hubId,
       allow: opts.allow,
       helloNonces,
+      helloInFlight,
       now,
       randomBytes: nacl.randomBytes,
       ...(opts.whois ? { whois: opts.whois } : {}),
