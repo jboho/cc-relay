@@ -1,85 +1,108 @@
 #!/usr/bin/env node
-// Regenerate the LOOKALIKES table (and the angle-bracket set) in
+// Regenerate the LOOKALIKES table and the OPEN bracket class in
 // src/channel/inbound.ts from Unicode's confusables.txt (UTS #39).
 //
-// The committed table was derived from the Unicode 16.0.0 file
-// (https://www.unicode.org/Public/16.0.0/ucd/Confusables/confusables.txt).
-// After a new Unicode release, download that release's confusables.txt and run
+// The committed table comes from the Unicode 16.0.0 file:
+//   https://www.unicode.org/Public/security/16.0.0/confusables.txt
+// After a new Unicode release, download that release's file and run
 //   node scripts/gen-lookalikes.mjs /path/to/confusables.txt
-// then diff the printed table against the committed one. No runtime
-// dependency: this is a maintenance script only.
+// then replace the two constants with what it prints. Maintenance only: no
+// runtime dependency.
 //
-// Two simplifications, matching how the runtime regex works:
-//  - UTS #39 lists confusables case-sensitively, but the runtime regex uses
-//    the "iu" flags, which fold case in every script; each letter is kept in
-//    one case.
-//  - The runtime normalizes input to NFKC before matching, so compatibility
-//    characters (e.g. lunate sigma U+03F2, fullwidth and mathematical forms)
-//    fold onto their canonical letter and need no entry of their own; any
-//    listed target that NFKC-folds to something else is dropped here.
+// Each data line is "SOURCE ; TARGET ; MA # comment", where SOURCE looks like
+// TARGET. The Latin letter is the target, so a line counts when its target is
+// one of the six letters in either case, or "<". Every source for those
+// targets is a single code point (the script fails if that changes, since a
+// regex character class can't hold a sequence).
 //
-// confusables.txt lines are "SOURCE ; TARGET1 ; TARGET2 ; # comment"; this
-// script reads one source per line, which covers every line relevant to the
-// ASCII letters and "<".
+// The runtime matches with the "iu" flags after normalizing input to NFKC, so
+// each source is replaced by its NFKC form (fullwidth and mathematical letters
+// fold to ASCII; lunate sigma U+03F2 folds to final sigma U+03C2), and a
+// character the class already matches under case folding is left out.
 //
-// The committed table also carries lookalikes UTS #39 does not list
-// (Cyrillic п, Armenian letters, "I" and "1" for l, Greek final sigma/omega and
-// Cyrillic es/tse for c, and four angle-bracket extras); those are merged in
-// below as EXTRAS and are noted as extras in src/channel/inbound.ts.
+// NFKC also composes: "c" plus a combining acute becomes the one letter
+// U+0107, which the gap between letters (it allows combining marks) no longer
+// sees. So every NFKC-stable character that decomposes to a table letter plus
+// combining marks is added too.
+//
+// EXTRAS are lookalikes UTS #39 doesn't list for these letters but which
+// still read as the letter to a model; issue 45 asked for Cyrillic п and the
+// Armenian letters, and the older hand-written table had the rest.
 
 import { readFileSync } from "node:fs";
 
 const file = process.argv[2];
 if (!file) {
-  console.error("usage: node scripts/gen-lookalikes.mjs <confusables.txt>");
+  console.error("usage: node scripts/gen-lookalikes.mjs CONFUSABLES_TXT");
   process.exit(1);
 }
 
-const LETTERS = { c: "0063", h: "0068", a: "0061", n: "006E", e: "0065", l: "006C" };
-const BRACKET = "003C";
-// Lookalikes kept in the table but not listed by UTS #39 for these sources
-// (hex, NFKC-stable): they still read as a real tag to a tokenizer. Greek eta is
-// treated as both h- and n-shaped, matching the old table the tests pin.
+const LETTERS = ["c", "h", "a", "n", "e", "l"];
 const EXTRAS = {
-  c: ["03C2", "0441", "0446"], // Greek final sigma, Cyrillic es, Cyrillic tse
-  h: ["03B7", "043F", "0570"], // Greek eta, Cyrillic pe, Armenian hah
-  a: ["03C9", "0561"], // Greek omega, Armenian ayb
-  n: ["03B7", "043F", "0576"], // Greek eta, Cyrillic pe, Armenian nun
-  e: ["0565"], // Armenian ech
-  l: ["0049", "0031", "056C"], // Latin capital i, digit one, Armenian cheh
+  c: ["\u0446"], // Cyrillic tse
+  h: ["\u043D", "\u03B7", "\u043F"], // Cyrillic en, Greek eta, Cyrillic pe
+  a: ["\u03C9", "\u0561"], // Greek omega, Armenian ayb
+  n: ["\u043D", "\u03B7", "\u043F", "\u0576"], // Cyrillic en, Greek eta, Cyrillic pe, Armenian nun
+  e: ["\u0565"], // Armenian ech
+  l: ["\u056C"], // Armenian cheh
 };
+// Angle brackets UTS #39 doesn't list as "<" lookalikes: CJK and mathematical
+// angle brackets and the left guillemet. Fullwidth and small-form "<" need no
+// entry: NFKC folds them to "<".
+const BRACKET_EXTRAS = ["\u3008", "\u27E8", "\u00AB"];
 
-const sets = new Map(Object.entries(LETTERS).map(([k, hex]) => [k, new Set([hex])]));
-const bracket = new Set([BRACKET]);
-
-for (const line of readFileSync(file, "utf8").split("\n")) {
-  const m = line.match(/^([0-9A-F]{4})\s*;\s*((?:[0-9A-F]{4}\s*;?\s*)+)/);
+const sources = new Map([...LETTERS, "<"].map((k) => [k, []]));
+for (const line of readFileSync(file, "utf8").replace(/^\uFEFF/, "").split("\n")) {
+  const m = line.match(/^([0-9A-F ]+?)\s*;\s*([0-9A-F ]+?)\s*;\s*MA\b/);
   if (!m) continue;
-  const source = m[1];
-  const targets = m[2].split(/\s*;\s*/).filter(Boolean);
-  const letter = Object.keys(LETTERS).find((k) => LETTERS[k] === source);
-  if (letter) for (const t of targets) sets.get(letter).add(t);
-  if (source === BRACKET) for (const t of targets) bracket.add(t);
+  const target = String.fromCodePoint(...m[2].trim().split(/\s+/).map((h) => parseInt(h, 16)));
+  const key = target === "<" ? "<" : target.toLowerCase();
+  if (!sources.has(key)) continue;
+  const src = m[1].trim().split(/\s+/);
+  if (src.length !== 1) throw new Error(`multi-code-point source for ${JSON.stringify(target)}: ${m[1]}`);
+  sources.get(key).push(String.fromCodePoint(parseInt(src[0], 16)));
+}
+if ([...sources.values()].some((s) => s.length === 0)) throw new Error("no confusables found for some target: wrong file?");
+
+// Characters a regex character class can't hold literally.
+const CLASS_SPECIAL = /[\\\]\[^-]/;
+
+// The plain letter first, then each NFKC-stable form in code point order,
+// skipping any the class built so far already matches (case folding).
+function table(base, chars) {
+  const out = [base];
+  const forms = chars.map((ch) => ch.normalize("NFKC")).filter((ch) => [...ch].length === 1);
+  for (const ch of [...new Set(forms)].sort((x, y) => x.codePointAt(0) - y.codePointAt(0))) {
+    if (CLASS_SPECIAL.test(ch)) throw new Error(`regex-special lookalike ${JSON.stringify(ch)} needs escaping`);
+    if (new RegExp(`[${out.join("")}]`, "iu").test(ch)) continue;
+    out.push(ch);
+  }
+  return withMarks(out);
 }
 
-for (const [letter, hexes] of Object.entries(EXTRAS)) for (const h of hexes) sets.get(letter).add(h);
-
-// NFKC-fold each entry (what the runtime sees), drop anything that folds away
-// from itself, sort by code point, and print as a TS source snippet.
-function chars(hexes) {
-  return [...new Set(hexes.map((h) => String.fromCodePoint(parseInt(h, 16))))]
-    .map((ch) => ch.normalize("NFKC"))
-    .filter((ch) => ch.normalize("NFKC") === ch)
-    .sort((x, y) => x.codePointAt(0) - y.codePointAt(0));
+function withMarks(out) {
+  const base = new RegExp(`^[${out.join("")}]$`, "iu");
+  const extra = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const ch = String.fromCodePoint(cp);
+    if (ch.normalize("NFKC") !== ch) continue;
+    const [first, ...rest] = ch.normalize("NFD");
+    if (rest.length === 0 || !/^\p{M}+$/u.test(rest.join(""))) continue;
+    if (base.test(first) && !base.test(ch) && !new RegExp(`[${extra.join("")}]`, "iu").test(ch)) extra.push(ch);
+  }
+  return [...out, ...extra];
 }
-function esc(ch) {
-  return ch.replace(/[&\\\u0000-\u001f]/g, (m) => (m === "&" ? "&amp;" : `\\u${m.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`));
+
+function literal(chars) {
+  const body = chars
+    .map((ch) => (/^[a-z0-9<|[\]]$/i.test(ch) ? ch : `\\u{${ch.codePointAt(0).toString(16).toUpperCase()}}`))
+    .join("");
+  return `"${body}"`;
 }
 
-console.log("// Generated from confusables.txt (UTS #39) — see header for caveats.");
+console.log("// Generated by scripts/gen-lookalikes.mjs from Unicode 16.0.0 confusables.txt.");
 console.log('const LOOKALIKES: Record<"c" | "h" | "a" | "n" | "e" | "l", string> = {');
-for (const [key, hexes] of sets) {
-  console.log(`  ${key}: "${esc(chars([...hexes]).join(""))}",`);
-}
+for (const k of LETTERS) console.log(`  ${k}: ${literal(table(k, [...sources.get(k), ...EXTRAS[k]]))},`);
 console.log("};");
-console.log(`const BRACKET_LOOKALIKES = ${JSON.stringify(chars([...bracket]).join(""))};`);
+console.log(`const OPEN = ${literal(["[", ...table("<", [...sources.get("<"), ...BRACKET_EXTRAS]), "]"])};`);

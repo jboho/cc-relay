@@ -80,6 +80,15 @@ describe("escapeChannelTags", () => {
     ["<channeլ>"], // Armenian cheh for l
     ["<CHANNEI>"], // Latin capital I for l
     ["<channe1>"], // digit one for l
+    // From UTS #39 only, so these pass only if the generated table is in use:
+    ["<\u1D04hannel>"], // small capital c
+    ["<c\uA4E7annel>"], // Lisu letter for H
+    ["<ch\u0251nnel>"], // Latin alpha for a
+    ["<cha\u0578nel>"], // Armenian vo for n
+    ["<chann\u04BDl>"], // Cyrillic abkhasian che for e
+    ["<channe|>"], // vertical bar for l
+    ["\u1438channel>", "&lt;channel>"], // Canadian syllabics pa for <
+    ["\u{1D236}channel>", "&lt;channel>"], // Greek vocal notation symbol for <
   ])("escapes the lookalike-letter bypass %j", (input, output = `&lt;${input.slice(1)}`) => {
     expect(escapeChannelTags(input)).toBe(output);
   });
@@ -88,6 +97,11 @@ describe("escapeChannelTags", () => {
     ["<ｃhannel>", "&lt;channel>"], // fullwidth c folds to c under NFKC
     ["<𝐜hannel>", "&lt;channel>"], // mathematical small c folds to c
     ["<ςhannel>", "&lt;ςhannel>"], // Greek small final sigma (final form of sigma)
+    // NFKC composes a letter and a following combining mark into one
+    // character; the plain-word gap allowed the mark before normalization.
+    ["<c\u0301hannel>", "&lt;\u0107hannel>"], // c + combining acute becomes ć
+    ["<channe\u0406\u0308>", "&lt;channe\u0407>"], // Cyrillic І + diaeresis becomes Ї
+    ["<\u0338channel>", "&lt;channel>"], // < + combining long solidus becomes ≮
   ])("escapes the NFKC lookalike %j", (input, output) => {
     expect(escapeChannelTags(input)).toBe(output);
   });
