@@ -1,24 +1,26 @@
 #!/usr/bin/env node
-// Regenerate the LOOKALIKES table and the OPEN bracket class in
+// Regenerate the LOOKALIKES table and the OPEN and SLASH classes in
 // src/channel/inbound.ts from Unicode's confusables.txt (UTS #39).
 //
 // The committed table comes from the Unicode 16.0.0 file:
 //   https://www.unicode.org/Public/security/16.0.0/confusables.txt
 // After a new Unicode release, download that release's file and run
 //   node scripts/gen-lookalikes.mjs /path/to/confusables.txt
-// then replace the two constants with what it prints. Maintenance only: no
+// then replace the three constants with what it prints. Maintenance only: no
 // runtime dependency.
 //
 // Each data line is "SOURCE ; TARGET ; MA # comment", where SOURCE looks like
 // TARGET. The Latin letter is the target, so a line counts when its target is
-// one of the six letters in either case, or "<". Every source for those
+// one of the six letters in either case, "<" or "/". Every source for those
 // targets is a single code point (the script fails if that changes, since a
 // regex character class can't hold a sequence).
 //
 // The runtime matches with the "iu" flags after normalizing input to NFKC, so
 // each source is replaced by its NFKC form (fullwidth and mathematical letters
 // fold to ASCII; lunate sigma U+03F2 folds to final sigma U+03C2), and a
-// character the class already matches under case folding is left out.
+// character the class already matches under case folding is left out. A
+// source whose NFKC form is more than one character fails the script, since
+// the class couldn't hold it.
 //
 // NFKC also composes: "c" plus a combining acute becomes the one letter
 // U+0107, which the gap between letters (it allows combining marks) no longer
@@ -26,8 +28,9 @@
 // combining marks is added too.
 //
 // EXTRAS are lookalikes UTS #39 doesn't list for these letters but which
-// still read as the letter to a model; issue 45 asked for Cyrillic п and the
-// Armenian letters, and the older hand-written table had the rest.
+// still read as the letter to a model: issue 45 asked for Cyrillic п and the
+// Armenian letters, and Cyrillic н and Greek η come from the older
+// hand-written table.
 
 import { readFileSync } from "node:fs";
 
@@ -39,9 +42,9 @@ if (!file) {
 
 const LETTERS = ["c", "h", "a", "n", "e", "l"];
 const EXTRAS = {
-  c: ["\u0446"], // Cyrillic tse
+  c: [],
   h: ["\u043D", "\u03B7", "\u043F"], // Cyrillic en, Greek eta, Cyrillic pe
-  a: ["\u03C9", "\u0561"], // Greek omega, Armenian ayb
+  a: ["\u0561"], // Armenian ayb
   n: ["\u043D", "\u03B7", "\u043F", "\u0576"], // Cyrillic en, Greek eta, Cyrillic pe, Armenian nun
   e: ["\u0565"], // Armenian ech
   l: ["\u056C"], // Armenian cheh
@@ -51,12 +54,15 @@ const EXTRAS = {
 // entry: NFKC folds them to "<".
 const BRACKET_EXTRAS = ["\u3008", "\u27E8", "\u00AB"];
 
-const sources = new Map([...LETTERS, "<"].map((k) => [k, []]));
-for (const line of readFileSync(file, "utf8").replace(/^\uFEFF/, "").split("\n")) {
+const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+const version = text.match(/^# Version:\s*(\S+)/m)?.[1];
+if (!version) throw new Error("no '# Version:' line: wrong file?");
+const sources = new Map([...LETTERS, "<", "/"].map((k) => [k, []]));
+for (const line of text.split("\n")) {
   const m = line.match(/^([0-9A-F ]+?)\s*;\s*([0-9A-F ]+?)\s*;\s*MA\b/);
   if (!m) continue;
   const target = String.fromCodePoint(...m[2].trim().split(/\s+/).map((h) => parseInt(h, 16)));
-  const key = target === "<" ? "<" : target.toLowerCase();
+  const key = target === "<" || target === "/" ? target : target.toLowerCase();
   if (!sources.has(key)) continue;
   const src = m[1].trim().split(/\s+/);
   if (src.length !== 1) throw new Error(`multi-code-point source for ${JSON.stringify(target)}: ${m[1]}`);
@@ -71,7 +77,9 @@ const CLASS_SPECIAL = /[\\\]\[^-]/;
 // skipping any the class built so far already matches (case folding).
 function table(base, chars) {
   const out = [base];
-  const forms = chars.map((ch) => ch.normalize("NFKC")).filter((ch) => [...ch].length === 1);
+  const forms = chars.map((ch) => ch.normalize("NFKC"));
+  const long = forms.find((ch) => [...ch].length !== 1);
+  if (long !== undefined) throw new Error(`a ${JSON.stringify(base)} lookalike normalizes to ${JSON.stringify(long)}, more than one character`);
   for (const ch of [...new Set(forms)].sort((x, y) => x.codePointAt(0) - y.codePointAt(0))) {
     if (CLASS_SPECIAL.test(ch)) throw new Error(`regex-special lookalike ${JSON.stringify(ch)} needs escaping`);
     if (new RegExp(`[${out.join("")}]`, "iu").test(ch)) continue;
@@ -96,13 +104,14 @@ function withMarks(out) {
 
 function literal(chars) {
   const body = chars
-    .map((ch) => (/^[a-z0-9<|[\]]$/i.test(ch) ? ch : `\\u{${ch.codePointAt(0).toString(16).toUpperCase()}}`))
+    .map((ch) => (/^[a-z0-9<|/[\]]$/i.test(ch) ? ch : `\\u{${ch.codePointAt(0).toString(16).toUpperCase()}}`))
     .join("");
   return `"${body}"`;
 }
 
-console.log("// Generated by scripts/gen-lookalikes.mjs from Unicode 16.0.0 confusables.txt.");
+console.log(`// Generated by scripts/gen-lookalikes.mjs from Unicode ${version} confusables.txt.`);
 console.log('const LOOKALIKES: Record<"c" | "h" | "a" | "n" | "e" | "l", string> = {');
 for (const k of LETTERS) console.log(`  ${k}: ${literal(table(k, [...sources.get(k), ...EXTRAS[k]]))},`);
 console.log("};");
 console.log(`const OPEN = ${literal(["[", ...table("<", [...sources.get("<"), ...BRACKET_EXTRAS]), "]"])};`);
+console.log(`const SLASH = ${literal(["[", ...table("/", sources.get("/")), "]"])};`);

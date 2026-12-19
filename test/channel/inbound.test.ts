@@ -89,6 +89,9 @@ describe("escapeChannelTags", () => {
     ["<channe|>"], // vertical bar for l
     ["\u1438channel>", "&lt;channel>"], // Canadian syllabics pa for <
     ["\u{1D236}channel>", "&lt;channel>"], // Greek vocal notation symbol for <
+    ["<\u2215channel>"], // division slash for /
+    ["<\u2044channel>"], // fraction slash for /
+    ["<\u29F8channel>"], // big solidus for /
   ])("escapes the lookalike-letter bypass %j", (input, output = `&lt;${input.slice(1)}`) => {
     expect(escapeChannelTags(input)).toBe(output);
   });
@@ -106,14 +109,16 @@ describe("escapeChannelTags", () => {
     expect(escapeChannelTags(input)).toBe(output);
   });
 
+  // Each opens with a bracket the pattern starts from, so the letters after it
+  // are actually checked against the table.
   test("leaves ordinary Cyrillic and Greek words alone", () => {
-    expect(escapeChannelTags("соседи λόγο точка")).toBe("соседи λόγο точка");
+    expect(escapeChannelTags("<соседи> <λόγο> <точка>")).toBe("<соседи> <λόγο> <точка>");
   });
 
   test("leaves Russian and Greek sentences that do not spell channel alone", () => {
-    const russian = "Соседи, точка: канал — не сейчас.";
+    const russian = "«Соседи» сказали: «точка», <канал> — не сейчас.";
     expect(escapeChannelTags(russian)).toBe(russian);
-    const greek = "Μόγο σημείου, ο κανάλι — οχί τόρα.";
+    const greek = "«Η ώρα» < ο λόγος, ‹κανάλι› — οχί τόρα.";
     expect(escapeChannelTags(greek)).toBe(greek);
   });
 
@@ -143,8 +148,12 @@ describe("escapeChannelTags", () => {
     const fullword = "<" + "ｃhannel";
     expect(escapeChannelTags(fullword)).toBe("&lt;channel"); // no closing bracket in the input
     const start = performance.now();
-    const combining = "<" + "́".repeat(16000);
-    expect(escapeChannelTags(combining)).toBe(combining);
+    // A joiner (U+034F) goes after every 30 marks in a row that more follow.
+    const combining = "<" + "\u0301".repeat(16000);
+    expect(escapeChannelTags(combining)).toBe("<" + ("\u0301".repeat(30) + "\u034F").repeat(533) + "\u0301".repeat(10));
+    // Marks of mixed combining classes, which normalization has to reorder.
+    const mixed = "<" + ["\u0301", "\u0323", "\u0322", "\u0334"].map((m) => m.repeat(4000)).join("");
+    expect(escapeChannelTags(mixed).startsWith("<")).toBe(true);
     const spaces = "<" + " ".repeat(32000);
     expect(escapeChannelTags(spaces)).toBe(spaces);
     const zeroWidth = "</" + "​".repeat(16000);
