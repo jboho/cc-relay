@@ -41,6 +41,10 @@ describe("ConnectionRateLimiter", () => {
     expect(limiter.admit("a", T)).toBe(true);
     expect(limiter.admit("a", T)).toBe(true);
     expect(limiter.admit("a", T - 3_600_000)).toBe(true);
+    // Back at the real time, the address gets its full limit again.
+    expect(limiter.admit("a", T + 1)).toBe(true);
+    expect(limiter.admit("a", T + 1)).toBe(true);
+    expect(limiter.admit("a", T + 1)).toBe(false);
   });
 
   test("a non-finite clock refuses instead of throwing or letting everything through", () => {
@@ -61,6 +65,21 @@ describe("ConnectionRateLimiter", () => {
     expect(limiter.admit("busy", T + 1200)).toBe(false);
   });
 
+  test("the sweep runs at most once per window", () => {
+    const limiter = new ConnectionRateLimiter(1, 1000, 1);
+    limiter.admit("q1", T);
+    limiter.admit("q2", T + 500);
+    // Sweeps: q1 is out of the window, q2 is not.
+    limiter.admit("s", T + 1000);
+    expect(limiter.trackedAddresses).toBe(2);
+    // q2 has now left the window too, but the last sweep was under a window ago.
+    limiter.admit("t", T + 1600);
+    expect(limiter.trackedAddresses).toBe(3);
+    // A window after the last sweep: q2 and s go, t stays.
+    limiter.admit("u", T + 2000);
+    expect(limiter.trackedAddresses).toBe(2);
+  });
+
   test("rejects a malformed limit or window", () => {
     for (const [max, win] of [
       [0, 1000],
@@ -71,5 +90,7 @@ describe("ConnectionRateLimiter", () => {
     ] as const) {
       expect(() => new ConnectionRateLimiter(max, win)).toThrow(RangeError);
     }
+    expect(() => new ConnectionRateLimiter(1, 1000, Number.NaN)).toThrow(RangeError);
+    expect(() => new ConnectionRateLimiter(1, 1000, -1)).toThrow(RangeError);
   });
 });

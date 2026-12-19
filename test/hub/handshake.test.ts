@@ -276,20 +276,33 @@ describe("Handshake: tailscale mode", () => {
   test("a second hello during an in-flight whois keeps the handshake failed", async () => {
     let release!: (login: string | null) => void;
     const whois = { loginFor: () => new Promise<string | null>((resolve) => (release = resolve)) };
-    const hs = new Handshake(deps({ mode: "tailscale", whois }));
+    const d = deps({ mode: "tailscale", whois });
+    const hs = new Handshake(d);
 
     const first = hs.onHello(hello(alice));
     expect(await hs.onHello(hello(alice))).toBeNull();
 
     release("alice@example.com");
     expect(await first).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
   });
 
   test("a rejecting whois fails closed instead of crashing the caller", async () => {
     const whois = { loginFor: () => Promise.reject(new Error("tailscale whois crashed")) };
-    const hs = new Handshake(deps({ mode: "tailscale", whois }));
+    const d = deps({ mode: "tailscale", whois });
+    const hs = new Handshake(d);
     await expect(hs.onHello(hello(alice))).resolves.toBeNull();
     expect(hs.onAuth(answer(alice, toB64u(nacl.randomBytes(32))))).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
+  });
+
+  test("a clock that breaks after the replay peek throws and still frees the nonce", async () => {
+    let calls = 0;
+    // Calls 1 and 2 are the skew check and the peek; call 3 records the nonce.
+    const d = deps({ now: () => (++calls < 3 ? NOW : Number.NaN) });
+    await expect(new Handshake(d).onHello(hello(alice))).rejects.toThrow(RangeError);
+    expect(calls).toBe(3);
+    expect(d.helloInFlight.size).toBe(0);
   });
 
   test("whois runs only after the signature and skew checks pass", async () => {
