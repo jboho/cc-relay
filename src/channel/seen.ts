@@ -7,6 +7,7 @@
 // Missing file starts empty (a fresh machine); a damaged file fails closed:
 // the channel refuses to start, because starting with an empty cache would
 // silently reopen the replay window for everything it forgot.
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -39,56 +40,88 @@ const REMEDY =
 // and writing the pid.
 const LOCK_WAIT_MS = 2_000;
 const LOCK_NO_PID_STALE_MS = 10_000;
+const PS_TIMEOUT_MS = 1_000;
 const pause = new Int32Array(new SharedArrayBuffer(4));
+
+// Every error the store throws means the same thing: a message was dropped
+// over the seen cache (the lock couldn't be taken, or the cache couldn't be
+// read or written). Each is marked here so the channel can tell the session,
+// throttled, instead of only the stderr log, which ends up in Claude Code's
+// MCP log where the user doesn't look, while the sender is told only that the
+// hub handed the message on.
+const cacheProblems = new WeakSet<object>();
+
+// The marked error's message, for the channel's session-facing notice; it
+// already names the file and what to do about it.
+export function seenCacheProblem(err: unknown): string | undefined {
+  return typeof err === "object" && err !== null && cacheProblems.has(err) && err instanceof Error ? err.message : undefined;
+}
+
+function asCacheProblem<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof Error) cacheProblems.add(err);
+    throw err;
+  }
+}
 
 export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {}): Required<SeenStore> {
   const what = "seen-message cache file";
   const lock = { path: `${path}.lock`, breaker: `${path}.lock.break` };
   return {
     locked<T>(fn: () => T): T {
-      const token = acquireLock(lock, opts.lockWaitMs ?? LOCK_WAIT_MS);
-      try {
-        const result = fn();
-        // Only a hand deletion can take a live session's lock, but if it went,
-        // another session may have admitted alongside this one: drop the message.
-        if (readLock(lock.path)?.text !== token) {
-          throw new Error(`${lock.path} was removed while this session held it; the message was dropped rather than delivered unrecorded.`);
+      return asCacheProblem(() => {
+        const token = acquireLock(lock, opts.lockWaitMs ?? LOCK_WAIT_MS);
+        try {
+          const result = fn();
+          // A live session's lock goes only by hand deletion, or when a
+          // contender misreads it as a reused pid (see isStale on clock
+          // changes). If it went, another session may have admitted alongside
+          // this one: drop the message.
+          if (readLock(lock.path)?.text !== token) {
+            throw new Error(`${lock.path} was removed while this session held it; the message was dropped rather than delivered unrecorded.`);
+          }
+          return result;
+        } finally {
+          releaseLock(lock.path, token);
         }
-        return result;
-      } finally {
-        releaseLock(lock.path, token);
-      }
+      });
     },
     load(): readonly SeenEntry[] {
-      let raw: unknown;
-      try {
-        raw = readJson(path, what);
-      } catch (err) {
-        // readJson already throws "permissions" for a loose/symlinked file or
-        // home, with its own remedy, and "missing" never reaches here (it
-        // reads as undefined). Only damaged content gets the delete-the-file
-        // remedy.
-        if (err instanceof ConfigError && err.code === "invalid") {
-          throw new ConfigError(`${what} ${path} is damaged and can't be read as a cache; the channel fails closed rather than start empty.${REMEDY}`, "invalid", { cause: err });
-        }
-        throw err;
-      }
-      if (raw === undefined) return [];
-      const parsed = SeenFileSchema.safeParse(raw);
-      if (!parsed.success) {
-        const detail = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-        throw new ConfigError(`${what} ${path} is damaged: ${detail}. The channel fails closed rather than start empty.${REMEDY}`, "invalid", { cause: parsed.error });
-      }
-      return parsed.data.entries;
+      return asCacheProblem(() => loadFrom(path, what));
     },
     save(entries: readonly SeenEntry[]): void {
       // writeJsonAtomic writes the same 0600 file under the same private home
       // as the other config files (temp file + rename + dir fsync), so a
       // crash can't leave a half-written cache that a restart would call
       // "damaged" and refuse to run.
-      writeJsonAtomic(path, { v: 1, entries });
+      asCacheProblem(() => writeJsonAtomic(path, { v: 1, entries }));
     },
   };
+}
+
+function loadFrom(path: string, what: string): readonly SeenEntry[] {
+  let raw: unknown;
+  try {
+    raw = readJson(path, what);
+  } catch (err) {
+    // readJson already throws "permissions" for a loose/symlinked file or
+    // home, with its own remedy, and "missing" never reaches here (it
+    // reads as undefined). Only damaged content gets the delete-the-file
+    // remedy.
+    if (err instanceof ConfigError && err.code === "invalid") {
+      throw new ConfigError(`${what} ${path} is damaged and can't be read as a cache; the channel fails closed rather than start empty.${REMEDY}`, "invalid", { cause: err });
+    }
+    throw err;
+  }
+  if (raw === undefined) return [];
+  const parsed = SeenFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new ConfigError(`${what} ${path} is damaged: ${detail}. The channel fails closed rather than start empty.${REMEDY}`, "invalid", { cause: parsed.error });
+  }
+  return parsed.data.entries;
 }
 
 // The lock is a file created with O_EXCL ("wx"), which only one process can
@@ -99,9 +132,12 @@ function acquireLock(lock: { path: string; breaker: string }, waitMs: number): s
   checkPrivate(dirname(lock.path), "cc-relay home", "directory");
   const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
   const deadline = performance.now() + waitMs;
+  // A pid's start time can't change while acquireLock runs, and ps costs a
+  // fork, so each holder pid is read at most once per wait.
+  const startTimes = new Map<number, number | undefined>();
   for (;;) {
     if (createExclusive(lock.path, token)) return token;
-    const holder = clearStaleLock(lock);
+    const holder = clearStaleLock(lock, startTimes);
     if (createExclusive(lock.path, token)) return token;
     if (performance.now() >= deadline) {
       throw new Error(
@@ -123,32 +159,37 @@ function createExclusive(path: string, text: string): boolean {
 }
 
 // Removes the lock only if it still holds this session's token. While a
-// session's pid is running nobody else removes its lock, so nothing can swap
-// the file between this read and the unlink.
+// session's pid is running a contender removes its lock only on the misread
+// isStale describes, so a swap between this read and the unlink needs that and
+// a new lock taken within microseconds.
 function releaseLock(path: string, token: string): void {
   if (readLock(path)?.text === token) rmSync(path, { force: true });
 }
 
-// A lock is stale when the pid in it is not running, or is this process's own
+// A lock is stale when the pid in it is not running, is this process's own
 // (admit is synchronous, so this process never holds the lock while asking
-// for it: an own-pid lock is one a failed release left behind). A running pid
-// is never cleared, even an old one: clearing a paused holder's lock would let
-// two sessions admit the same message. Returns the pid still holding it.
+// for it: an own-pid lock is one a failed release left behind), or started
+// after the lock was written: a process that started later cannot be the one
+// that wrote it, so the writer died holding the lock and the OS reused its
+// pid (macOS reuses pids readily). A running pid that started before the
+// write is never cleared, however old the lock — not even on a plain time
+// limit, which would let two sessions admit the same message. Returns the pid
+// still holding it.
 //
 // Clearing happens only while holding the breaker file, and only if the lock
 // still has the text that was judged stale, so two sessions clearing at once
 // can't remove a fresh lock taken in between.
-function clearStaleLock(lock: { path: string; breaker: string }): number | undefined {
+function clearStaleLock(lock: { path: string; breaker: string }, startTimes: Map<number, number | undefined>): number | undefined {
   const seen = readLock(lock.path);
   if (!seen) return undefined;
   const pid = lockPid(seen.text);
-  if (!isStale(pid, seen.age)) return pid;
+  if (!isStale(pid, seen.mtimeMs, startTimes)) return pid;
   if (!createExclusive(lock.breaker, String(process.pid))) {
     // A breaker left by a crash mid-clear is cleared by the same rule. Two
     // sessions doing that at once could both hold it; that needs a crash
     // inside the few microseconds a breaker is held.
     const breaker = readLock(lock.breaker);
-    if (breaker && isStale(lockPid(breaker.text), breaker.age)) rmSync(lock.breaker, { force: true });
+    if (breaker && isStale(lockPid(breaker.text), breaker.mtimeMs, startTimes)) rmSync(lock.breaker, { force: true });
     return pid;
   }
   try {
@@ -164,15 +205,30 @@ function lockPid(text: string): number | undefined {
   return Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
-function isStale(pid: number | undefined, age: number): boolean {
-  if (pid === undefined) return age >= LOCK_NO_PID_STALE_MS;
-  return pid === process.pid || !processRunning(pid);
+function isStale(pid: number | undefined, writtenAt: number, startTimes: Map<number, number | undefined>): boolean {
+  if (pid === undefined) return Date.now() - writtenAt >= LOCK_NO_PID_STALE_MS;
+  if (pid === process.pid || !processRunning(pid)) return true;
+  // The pid runs, but when it started says whether it can be the writer. When
+  // the start time can't be read at all, the holder stays live: clearing a
+  // live holder's lock would let two sessions admit the same message.
+  if (!startTimes.has(pid)) startTimes.set(pid, processStart(pid));
+  const start = startTimes.get(pid);
+  // ps resolves the start only to the whole second and rounds it down, so a
+  // start at or before the write time is inconclusive — too close to tell —
+  // and the holder stays live. A start strictly after the write can only be a
+  // reused pid, so the lock clears like a dead pid's. Both times are wall
+  // clock, so a clock change can make a live holder's start read as after its
+  // write: on macOS a set-back between the start and the write, on Linux
+  // (which derives the start from the current clock) a step forward after the
+  // write, larger than the gap between start and write. The lock is then
+  // cleared and the holder's token check drops its message.
+  return start !== undefined && start > writtenAt;
 }
 
 // Reads a lock file without following a symlink or blocking on a FIFO (the
 // same guards as config.ts's openPrivate). Anything but a regular file at the
 // lock path is an error naming it, rather than a hang or a bare EISDIR.
-function readLock(path: string): { text: string; age: number } | undefined {
+function readLock(path: string): { text: string; mtimeMs: number } | undefined {
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -187,7 +243,7 @@ function readLock(path: string): { text: string; age: number } | undefined {
     if (!st.isFile()) throw notALockFile(path);
     const buf = Buffer.alloc(64);
     const n = readSync(fd, buf, 0, buf.length, 0);
-    return { text: buf.toString("utf8", 0, n), age: Date.now() - st.mtimeMs };
+    return { text: buf.toString("utf8", 0, n), mtimeMs: st.mtimeMs };
   } finally {
     closeSync(fd);
   }
@@ -205,4 +261,22 @@ function processRunning(pid: number): boolean {
     // EPERM: the process exists but belongs to another user.
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+// The pid's start time as a ms clock value, or undefined when it can't be
+// read: no ps, a ps that doesn't know lstart (macOS and Linux procps both do),
+// a ps that hangs past PS_TIMEOUT_MS, or a start time that doesn't parse. ps
+// prints the start in the local time zone, which Date.parse also assumes; in
+// the hour a clock change repeats, Date.parse takes the earlier reading, which
+// keeps the holder. LC_ALL=C keeps day and month names in English: under a
+// German locale ps prints "Sa. 19 Dez.", which Date.parse can't read.
+function processStart(pid: number): number | undefined {
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: PS_TIMEOUT_MS,
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (out.error || out.status !== 0) return undefined;
+  const start = Date.parse(out.stdout.trim());
+  return Number.isNaN(start) ? undefined : start;
 }
