@@ -217,10 +217,11 @@ function isStale(pid: number | undefined, writtenAt: number, startTimes: Map<num
   // start at or before the write time is inconclusive — too close to tell —
   // and the holder stays live. A start strictly after the write can only be a
   // reused pid, so the lock clears like a dead pid's. Both times are wall
-  // clock: if the clock was set back between a live holder's start and its
-  // write, the start reads as after the write and the lock is cleared; the
-  // holder's token check then drops its message. (Linux derives the start
-  // from the current clock, so a set-back moves it earlier and keeps the lock.)
+  // clock, so a clock change can make a live holder's start read as after its
+  // write: on macOS a set-back between the start and the write, on Linux
+  // (which derives the start from the current clock) a step forward after the
+  // write, larger than the gap between start and write. The lock is then
+  // cleared and the holder's token check drops its message.
   return start !== undefined && start > writtenAt;
 }
 

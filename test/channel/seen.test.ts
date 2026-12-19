@@ -45,16 +45,19 @@ function pidStart(pid: number): number | undefined {
   return Number.isNaN(start) ? undefined : start;
 }
 
-// Runs fn with PATH set to path, restoring it after: a directory put first
-// holds a fake ps, an empty one alone means there is no ps at all.
-function withPath(path: string, fn: () => void): void {
-  const saved = process.env.PATH;
-  process.env.PATH = path;
+// Runs fn with these environment variables set, restoring them after. A
+// directory put first on PATH holds a fake ps; an empty one alone means there
+// is no ps at all.
+function withEnv(vars: Record<string, string>, fn: () => void): void {
+  const saved = Object.keys(vars).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, vars);
   try {
     fn();
   } finally {
-    if (saved === undefined) delete process.env.PATH;
-    else process.env.PATH = saved;
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 }
 
@@ -190,7 +193,9 @@ describe("seenCacheStore", () => {
     writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${path}.lock`, old, old);
-    withPath(`${bin}:${process.env.PATH ?? ""}`, () => {
+    // LC_ALL is set too, so a C locale already in the test's environment
+    // can't stand in for the store's own.
+    withEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, LC_ALL: "de_DE.UTF-8" }, () => {
       expect(guard.admit("bob:m1", T0)).toBe("new");
     });
   });
@@ -203,7 +208,7 @@ describe("seenCacheStore", () => {
     // Backdated, so a readable start (after the write) would clear it.
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${path}.lock`, old, old);
-    withPath(emptyDir(), () => {
+    withEnv({ PATH: emptyDir() }, () => {
       expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`\\(pid ${pid}\\) has held`));
     });
     expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${pid}:other`);

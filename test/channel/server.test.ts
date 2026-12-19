@@ -60,6 +60,8 @@ async function setup(
     now?: () => number;
     // The lock wait of the seen store, so a lock-drop test doesn't take seconds.
     lockWaitMs?: number;
+    // Leaves the server unconnected until the test calls connect().
+    deferConnect?: boolean;
   } = {},
 ) {
   const sent: { to: string; sealed: Sealed }[] = [];
@@ -95,7 +97,10 @@ async function setup(
     },
   );
   const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
+  const connect = async () => {
+    await Promise.all([server.connect(a), client.connect(b)]);
+  };
+  if (opts.deferConnect !== true) await connect();
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
     return { text: r.content[0]?.text ?? "", isError: r.isError === true };
@@ -103,7 +108,7 @@ async function setup(
   const setLaunch = (l: LaunchCheck) => {
     launch = l;
   };
-  return { client, call, deliver, sent, logs, notes, setLaunch };
+  return { client, call, connect, deliver, sent, logs, notes, setLaunch };
 }
 
 function fromBob(text: string, overrides: Partial<{ from: Identity; to: string; ts: number; id: string }> = {}): InboundFrame {
@@ -394,6 +399,19 @@ describe("inbound", () => {
     await deliver(fromBob("m3", { ts: now }));
     await settle();
     expect(notes).toHaveLength(2);
+  });
+
+  test("a seen-cache notice that couldn't be sent is sent on the next drop", async () => {
+    const seenPath = join(seenRoot, "unsent-notice-seen.json");
+    const { connect, deliver, notes } = await setup({ seenPath, deferConnect: true });
+    writeFileSync(seenPath, "not a cache", { mode: 0o600 });
+    // No transport yet, so this drop's notice can't be sent.
+    await deliver(fromBob("m1"));
+    await connect();
+    await deliver(fromBob("m2"));
+    await settle();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.meta).toEqual({ notice: "seen_cache" });
   });
 
   test("a clock set back doesn't mute the seen-cache notice", async () => {
