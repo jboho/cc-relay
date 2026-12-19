@@ -137,6 +137,32 @@ describe("ReplayGuard with a store", () => {
     expect(one.admit("b", 30)).toBe("seen");
   });
 
+  test.each([
+    ["without a lock", false],
+    ["with a lock", true],
+  ])("has() re-reads the store %s, so a key another writer saved is seen", (_name, withLock) => {
+    const { store } = memoryStore([]);
+    const calls: string[] = [];
+    const logged = { ...store, load: () => (calls.push("load"), store.load()) };
+    const shared = withLock
+      ? {
+          ...logged,
+          locked: <T>(fn: () => T): T => {
+            calls.push("lock");
+            const r = fn();
+            calls.push("unlock");
+            return r;
+          },
+        }
+      : logged;
+    const one = new ReplayGuard(1000, 100, shared);
+    const two = new ReplayGuard(1000, 100, shared);
+    expect(one.admit("a", 0)).toBe("new");
+    calls.length = 0;
+    expect(two.has("a", 10)).toBe(true);
+    expect(calls).toEqual(withLock ? ["lock", "load", "unlock"] : ["load"]);
+  });
+
   test("runs the load, check and save inside the store's lock", () => {
     const calls: string[] = [];
     const guard = new ReplayGuard(1000, 100, {

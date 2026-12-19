@@ -35,6 +35,7 @@ function deps(overrides: Partial<HandshakeDeps> = {}): HandshakeDeps {
     hubId: host.signPub,
     allow: new Map([[allowed.id, allowed]]),
     helloNonces: new ReplayGuard(HELLO_NONCE_TTL_MS),
+    helloInFlight: new Set(),
     now: () => NOW,
     randomBytes: nacl.randomBytes,
     remote: { address: "100.64.0.9", port: 40000 },
@@ -246,6 +247,30 @@ describe("Handshake: tailscale mode", () => {
     expect(calls).toEqual(["whois"]);
     // Peeked but not newly recorded by the replays.
     expect(guard.size).toBe(1);
+  });
+
+  test("copies of one hello sent at once start one whois, and the nonce frees after it", async () => {
+    const releases: ((login: string | null) => void)[] = [];
+    const whois = { loginFor: () => new Promise<string | null>((resolve) => releases.push(resolve)) };
+    const d = deps({ mode: "tailscale", whois });
+    const captured = hello(alice);
+
+    // Both arrive before the first whois answers, so the replay cache is
+    // still empty for this nonce; the in-flight set refuses the copy.
+    const first = new Handshake(d).onHello(captured);
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(releases).toHaveLength(1);
+
+    // A whois that fails leaves the nonce unrecorded and no longer in flight,
+    // so a retry of the same hello runs whois again.
+    releases[0]!(null);
+    expect(await first).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
+    const retry = new Handshake(d).onHello({ ...captured });
+    expect(releases).toHaveLength(2);
+    releases[1]!("alice@example.com");
+    expect(await retry).not.toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
   });
 
   test("a second hello during an in-flight whois keeps the handshake failed", async () => {

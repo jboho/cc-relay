@@ -91,17 +91,15 @@ export class ReplayGuard {
   // admit() stays the only path that records, so the cache still fills only
   // with keys a caller deliberately remembered.
   has(key: string, now: number): boolean {
+    const store = this.store;
+    // Same store discipline as admit(): another session may have remembered
+    // this key since our last look, so re-read before answering.
     const step = (): boolean => {
+      if (store) this.restore(store.load());
       this.prune(now);
       return this.expiries.has(key);
     };
-    const store = this.store;
-    if (!store) return step();
-    // Same store discipline as admit(): another session may have remembered
-    // this key since our last look, so re-read before answering.
-    if (store.locked) return store.locked(step);
-    this.restore(store.load());
-    return step();
+    return store?.locked ? store.locked(step) : step();
   }
 
   checkAndRemember(key: string, now: number): boolean {
