@@ -22,6 +22,15 @@ import {
 
 const RAW_404 = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
+// The per-address rate-limit test needs a second loopback source address.
+// Linux routes all of 127.0.0.0/8 to loopback; macOS configures only
+// 127.0.0.1, and adding an alias needs admin rights.
+const secondLoopback = await new Promise<boolean>((resolve) => {
+  const s = createNetServer();
+  s.once("error", () => resolve(false));
+  s.listen(0, "127.0.0.2", () => s.close(() => resolve(true)));
+});
+
 // Builds a raw HTTP Upgrade request. `key` defaults to a valid
 // Sec-WebSocket-Key so callers only need to override it to force ws's own
 // handshake validation to reject the request.
@@ -462,7 +471,7 @@ describe("hub: limits", () => {
     expect(refused.raw).toEqual([]);
   });
 
-  test("a second address still connects while the first is over its limit", async () => {
+  test.skipIf(!secondLoopback)("a second address still connects while the first is over its limit", async () => {
     const h = await hub({ maxConnectionsPerWindow: 2, connectionWindowMs: 10_000 });
     const first = probe(h.url);
     await first.open();
@@ -471,8 +480,8 @@ describe("hub: limits", () => {
     const refused = probe(h.url);
     await refused.closed;
     expect(refused.opened).toBe(false);
-    // A different source address (127.0.0.2 is still loopback on Linux, but a
-    // distinct remote address to the hub) is not covered by the first
+    // A different source address (127.0.0.2, a distinct remote address to
+    // the hub) is not covered by the first
     // address's window: an attacker flooding from one host can't wedge out
     // peers connecting from elsewhere.
     const other = probe(h.url, { localAddress: "127.0.0.2" });
