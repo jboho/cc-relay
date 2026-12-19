@@ -75,8 +75,10 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
         const token = acquireLock(lock, opts.lockWaitMs ?? LOCK_WAIT_MS);
         try {
           const result = fn();
-          // Only a hand deletion can take a live session's lock, but if it went,
-          // another session may have admitted alongside this one: drop the message.
+          // A live session's lock goes only by hand deletion, or when a
+          // contender misreads it as a reused pid (see isStale on clock
+          // changes). If it went, another session may have admitted alongside
+          // this one: drop the message.
           if (readLock(lock.path)?.text !== token) {
             throw new Error(`${lock.path} was removed while this session held it; the message was dropped rather than delivered unrecorded.`);
           }
@@ -157,8 +159,9 @@ function createExclusive(path: string, text: string): boolean {
 }
 
 // Removes the lock only if it still holds this session's token. While a
-// session's pid is running nobody else removes its lock, so nothing can swap
-// the file between this read and the unlink.
+// session's pid is running a contender removes its lock only on the misread
+// isStale describes, so a swap between this read and the unlink needs that and
+// a new lock taken within microseconds.
 function releaseLock(path: string, token: string): void {
   if (readLock(path)?.text === token) rmSync(path, { force: true });
 }
@@ -213,7 +216,11 @@ function isStale(pid: number | undefined, writtenAt: number, startTimes: Map<num
   // ps resolves the start only to the whole second and rounds it down, so a
   // start at or before the write time is inconclusive — too close to tell —
   // and the holder stays live. A start strictly after the write can only be a
-  // reused pid, so the lock clears like a dead pid's.
+  // reused pid, so the lock clears like a dead pid's. Both times are wall
+  // clock: if the clock was set back between a live holder's start and its
+  // write, the start reads as after the write and the lock is cleared; the
+  // holder's token check then drops its message. (Linux derives the start
+  // from the current clock, so a set-back moves it earlier and keeps the lock.)
   return start !== undefined && start > writtenAt;
 }
 

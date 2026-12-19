@@ -74,7 +74,7 @@ async function setup(
   let launch = opts.launch ?? OK;
   const seenStore =
     opts.seenPath !== undefined
-      ? seenCacheStore(opts.seenPath, ...(opts.lockWaitMs !== undefined ? [{ lockWaitMs: opts.lockWaitMs }] : []))
+      ? seenCacheStore(opts.seenPath, opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {})
       : undefined;
   const { server, deliver } = createChannelServer({
     identity: alice,
@@ -392,6 +392,20 @@ describe("inbound", () => {
     // After the quiet period passes, a further drop is noticed again.
     now += 5 * 60_000 + 1;
     await deliver(fromBob("m3", { ts: now }));
+    await settle();
+    expect(notes).toHaveLength(2);
+  });
+
+  test("a clock set back doesn't mute the seen-cache notice", async () => {
+    const seenPath = join(seenRoot, "clock-back-seen.json");
+    let now = NOW;
+    const { deliver, notes } = await setup({ seenPath, now: () => now });
+    writeFileSync(seenPath, "not a cache", { mode: 0o600 });
+    await deliver(fromBob("m1"));
+    await settle();
+    expect(notes).toHaveLength(1);
+    now -= 60 * 60_000;
+    await deliver(fromBob("m2", { ts: now }));
     await settle();
     expect(notes).toHaveLength(2);
   });

@@ -200,13 +200,18 @@ export function createChannelServer(deps: ChannelDeps): { server: Server; delive
       const problem = seenCacheProblem(err);
       if (problem !== undefined) {
         const t = deps.now();
-        if (Number.isFinite(t) && t - lastSeenNotice >= SEEN_NOTICE_QUIET_MS) {
+        // t < lastSeenNotice: the clock was set back, which must not mute
+        // the notice for that long.
+        if (Number.isFinite(t) && (t - lastSeenNotice >= SEEN_NOTICE_QUIET_MS || t < lastSeenNotice)) {
+          // Set before the await, so drops arriving meanwhile don't send it twice.
+          const previous = lastSeenNotice;
           lastSeenNotice = t;
           try {
             await server.notification(seenCacheNotice(problem));
           } catch {
-            // The transport is closing or closed; the next drop after the
-            // quiet period tries again.
+            // The transport is closing or closed; nothing was delivered, so
+            // the next drop tries again.
+            lastSeenNotice = previous;
           }
         }
       }
