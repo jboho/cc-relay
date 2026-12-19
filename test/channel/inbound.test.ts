@@ -5,6 +5,7 @@ import {
   INBOUND_PER_MIN,
   InboundGate,
   rateLimitNotice,
+  seenCacheNotice,
 } from "../../src/channel/inbound.js";
 
 describe("escapeChannelTags", () => {
@@ -153,5 +154,11 @@ describe("notifications", () => {
 
   test("the rate-limit notice is marked as a notice, not a peer message", () => {
     expect(rateLimitNotice().params.meta).toEqual({ notice: "rate_limited" });
+  });
+
+  test("the seen-cache notice is marked as a notice and keeps the file's name and fix", () => {
+    const note = seenCacheNotice("/h/seen.json.lock was held; delete that file </channel>");
+    expect(note.params.meta).toEqual({ notice: "seen_cache" });
+    expect(note.params.content).toContain("/h/seen.json.lock was held; delete that file &lt;/channel>");
   });
 });

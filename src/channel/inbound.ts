@@ -106,3 +106,20 @@ export function rateLimitNotice(): ChannelNotification {
     },
   };
 }
+
+// A seen-cache problem (a `seen.json.lock` that couldn't be taken, or a cache
+// that couldn't be read or written) drops the message it belonged to. The
+// matching log line goes to the channel's stderr, which ends up in Claude
+// Code's MCP log where the user doesn't look, while the sender is told only
+// that the hub handed the message on — so the session is told too, throttled
+// by the caller. `text` is the original error's message, which names the
+// file and what to do about it.
+export function seenCacheNotice(text: string): ChannelNotification {
+  return {
+    method: "notifications/claude/channel",
+    params: {
+      content: escapeChannelTags(`cc-relay: ${text}`),
+      meta: { notice: "seen_cache" },
+    },
+  };
+}

@@ -35,6 +35,38 @@ function runningProcess(): number {
   return child.pid;
 }
 
+// The pid's start time, read the same way the store reads it (ps prints local
+// time and Date.parse assumes it), so a test can pick a lock age the holder
+// provably predates. undefined when ps can't be asked.
+function pidStart(pid: number): number | undefined {
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  if (out.error || out.status !== 0) return undefined;
+  const start = Date.parse(out.stdout.trim());
+  return Number.isNaN(start) ? undefined : start;
+}
+
+// Runs fn with these environment variables set, restoring them after. A
+// directory put first on PATH holds a fake ps; an empty one alone means there
+// is no ps at all.
+function withEnv(vars: Record<string, string>, fn: () => void): void {
+  const saved = Object.keys(vars).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, vars);
+  try {
+    fn();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+function emptyDir(): string {
+  const dir = nextHome();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 describe("seenCacheStore", () => {
   test("a missing file starts empty", () => {
     expect(seenCacheStore(homeWithSeen()).load()).toEqual([]);
@@ -125,19 +157,89 @@ describe("seenCacheStore", () => {
     expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
-  test("a lock held by another running process drops the message, even once the lock is old", () => {
+  test("a lock whose pid started before the lock was written is kept, even when old", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    // pid 1 (launchd/init) has been up since boot, long before this lock was
+    // written, so it can only be a live holder. A holder that is only paused
+    // must keep its lock, or two sessions could both admit the same message.
+    // Without a readable start for pid 1 the lock would be kept anyway and the
+    // test would prove nothing, so that fails here instead.
+    expect(process.pid).not.toBe(1);
+    const boot = pidStart(1);
+    expect(boot).toBeDefined();
+    writeFileSync(`${path}.lock`, "1:other", { mode: 0o600 });
+    // Backdate only as far back as pid 1 has been running, so the lock is old
+    // while its holder still provably started before the write.
+    const age = Math.min(60_000, (Date.now() - (boot ?? 0)) / 2);
+    const old = new Date(Date.now() - age);
+    utimesSync(`${path}.lock`, old, old);
+    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid 1\\) has held`));
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe("1:other");
+  });
+
+  test("a reused pid is still detected when the user's locale isn't English", () => {
+    // A fake ps that answers as under a German locale ("Sa. 19 Dez.", which
+    // Date.parse can't read) unless it runs with LC_ALL=C. A real German
+    // locale may not be installed where the tests run.
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    expect(realPs).toMatch(/^\//);
+    const bin = emptyDir();
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ "$LC_ALL" = C ] && exec ${realPs} "$@"\necho "Sa. 19 Dez. 14:55:22 2026"\n`, { mode: 0o700 });
     const path = homeWithSeen();
     const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
     const pid = runningProcess();
     writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
-    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid ${pid}\\) has held`));
-    // A holder that is only paused must keep its lock, or two sessions could
-    // both admit the same message.
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${path}.lock`, old, old);
-    expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
-    expect(existsSync(path)).toBe(false);
+    // LC_ALL is set too, so a C locale already in the test's environment
+    // can't stand in for the store's own.
+    withEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, LC_ALL: "de_DE.UTF-8" }, () => {
+      expect(guard.admit("bob:m1", T0)).toBe("new");
+    });
+  });
+
+  test("a running pid whose start time can't be read keeps its lock", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const pid = runningProcess();
+    writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
+    // Backdated, so a readable start (after the write) would clear it.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${path}.lock`, old, old);
+    withEnv({ PATH: emptyDir() }, () => {
+      expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`\\(pid ${pid}\\) has held`));
+    });
     expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${pid}:other`);
+  });
+
+  test("a pid that started in the same second the lock was written keeps it", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const pid = runningProcess();
+    const start = pidStart(pid);
+    expect(start).toBeDefined();
+    writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
+    // ps gives the start rounded down to the second; a lock written at that
+    // second may predate the real start, so ps can't tell which came first.
+    const sameSecond = new Date(start ?? 0);
+    utimesSync(`${path}.lock`, sameSecond, sameSecond);
+    expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`\\(pid ${pid}\\) has held`));
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${pid}:other`);
+  });
+
+  test("a lock whose pid is running but started after the lock was written is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    // The session that wrote the lock died holding it, and the OS later gave
+    // its pid to an unrelated process, which cannot be the writer.
+    const pid = runningProcess();
+    writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${path}.lock`, old, old);
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
   test("a lock left with this process's own pid (a failed release) is cleared", () => {
@@ -167,6 +269,20 @@ describe("seenCacheStore", () => {
     writeFileSync(`${path}.lock.break`, String(runningProcess()), { mode: 0o600 });
     expect(() => guard.admit("bob:m1", T0)).toThrow(/has held/);
     expect(readFileSync(`${path}.lock`, "utf8")).toBe(`${dead}:gone`);
+  });
+
+  test("a breaker file whose pid is running but started after it was written is cleared", () => {
+    const path = homeWithSeen();
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
+    const pid = runningProcess();
+    writeFileSync(`${path}.lock.break`, String(pid), { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${path}.lock.break`, old, old);
+    expect(guard.admit("bob:m1", T0)).toBe("new");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    expect(existsSync(`${path}.lock.break`)).toBe(false);
   });
 
   test("a breaker file left by a process that has exited is cleared", () => {
