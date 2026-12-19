@@ -258,9 +258,16 @@ function processRunning(pid: number): boolean {
 // The pid's start time as a ms clock value, or undefined when it can't be
 // read: no ps, a ps that doesn't know lstart (macOS and Linux procps both do),
 // a ps that hangs past PS_TIMEOUT_MS, or a start time that doesn't parse. ps
-// prints the start in the local time zone, which Date.parse also assumes.
+// prints the start in the local time zone, which Date.parse also assumes; in
+// the hour a clock change repeats, Date.parse takes the earlier reading, which
+// keeps the holder. LC_ALL=C keeps day and month names in English: under a
+// German locale ps prints "Sa. 19 Dez.", which Date.parse can't read.
 function processStart(pid: number): number | undefined {
-  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: PS_TIMEOUT_MS });
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: PS_TIMEOUT_MS,
+    env: { ...process.env, LC_ALL: "C" },
+  });
   if (out.error || out.status !== 0) return undefined;
   const start = Date.parse(out.stdout.trim());
   return Number.isNaN(start) ? undefined : start;

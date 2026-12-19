@@ -39,7 +39,7 @@ function runningProcess(): number {
 // time and Date.parse assumes it), so a test can pick a lock age the holder
 // provably predates. undefined when ps can't be asked.
 function pidStart(pid: number): number | undefined {
-  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   if (out.error || out.status !== 0) return undefined;
   const start = Date.parse(out.stdout.trim());
   return Number.isNaN(start) ? undefined : start;
@@ -151,6 +151,26 @@ describe("seenCacheStore", () => {
     expect(() => guard.admit("bob:m1", T0)).toThrow(new RegExp(`another relay session for this identity \\(pid 1\\) has held`));
     expect(existsSync(path)).toBe(false);
     expect(readFileSync(`${path}.lock`, "utf8")).toBe("1:other");
+  });
+
+  test("a reused pid is still detected when the user's locale isn't English", () => {
+    const saved = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL };
+    // Under this locale ps prints "Sa. 19 Dez." where the store expects "Sat Dec 19".
+    process.env.LANG = process.env.LC_ALL = "de_DE.UTF-8";
+    try {
+      const path = homeWithSeen();
+      const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+      const pid = runningProcess();
+      writeFileSync(`${path}.lock`, `${pid}:other`, { mode: 0o600 });
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(`${path}.lock`, old, old);
+      expect(guard.admit("bob:m1", T0)).toBe("new");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   test("a lock whose pid is running but started after the lock was written is cleared", () => {
