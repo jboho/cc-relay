@@ -42,6 +42,20 @@ describe("ReplayGuard", () => {
     expect(() => new ReplayGuard(1000, Number.NaN)).toThrow(RangeError);
   });
 
+  test("has() answers without recording anything", () => {
+    const guard = new ReplayGuard(1000);
+    expect(guard.has("a", 0)).toBe(false);
+    expect(guard.size).toBe(0);
+    expect(guard.checkAndRemember("a", 0)).toBe(true);
+    expect(guard.has("a", 1)).toBe(true);
+    expect(guard.has("b", 1)).toBe(false);
+    expect(guard.size).toBe(1);
+    // After the TTL the peek prunes the entry like admit would, so a caller
+    // that peeks then admits isn't left with a stale "seen".
+    expect(guard.has("a", 1001)).toBe(false);
+    expect(guard.admit("a", 1001)).toBe("new");
+  });
+
   test("admit tells a repeat apart from a full cache", () => {
     const guard = new ReplayGuard(1000, 1);
     expect(guard.admit("a", 0)).toBe("new");
@@ -121,6 +135,32 @@ describe("ReplayGuard with a store", () => {
     expect(two.admit("a", 10)).toBe("seen");
     expect(two.admit("b", 20)).toBe("new");
     expect(one.admit("b", 30)).toBe("seen");
+  });
+
+  test.each([
+    ["without a lock", false],
+    ["with a lock", true],
+  ])("has() re-reads the store %s, so a key another writer saved is seen", (_name, withLock) => {
+    const { store } = memoryStore([]);
+    const calls: string[] = [];
+    const logged = { ...store, load: () => (calls.push("load"), store.load()) };
+    const shared = withLock
+      ? {
+          ...logged,
+          locked: <T>(fn: () => T): T => {
+            calls.push("lock");
+            const r = fn();
+            calls.push("unlock");
+            return r;
+          },
+        }
+      : logged;
+    const one = new ReplayGuard(1000, 100, shared);
+    const two = new ReplayGuard(1000, 100, shared);
+    expect(one.admit("a", 0)).toBe("new");
+    calls.length = 0;
+    expect(two.has("a", 10)).toBe(true);
+    expect(calls).toEqual(withLock ? ["lock", "load", "unlock"] : ["load"]);
   });
 
   test("runs the load, check and save inside the store's lock", () => {
