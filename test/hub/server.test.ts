@@ -22,6 +22,15 @@ import {
 
 const RAW_404 = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
+// The per-address rate-limit test needs a second loopback source address.
+// Linux routes all of 127.0.0.0/8 to loopback; macOS configures only
+// 127.0.0.1, and adding an alias needs admin rights.
+const secondLoopback = await new Promise<boolean>((resolve) => {
+  const s = createNetServer();
+  s.once("error", () => resolve(false));
+  s.listen(0, "127.0.0.2", () => s.close(() => resolve(true)));
+});
+
 // Builds a raw HTTP Upgrade request. `key` defaults to a valid
 // Sec-WebSocket-Key so callers only need to override it to force ws's own
 // handshake validation to reject the request.
@@ -441,6 +450,98 @@ describe("hub: limits", () => {
     await authed(h, bob);
   });
 
+  test("with no rate options the limit is 10 connections per 10 s from one address", async () => {
+    let clock = 1_790_000_000_000;
+    // startHub directly: startTestHub raises the limit for the other tests.
+    const running = await startHub({
+      mode: "loopback",
+      host: "127.0.0.1",
+      path: VALID_PATH,
+      hubId: host.signPub,
+      allow: new Map(),
+      maxPending: 20,
+      authTimeoutMs: 30_000,
+      now: () => clock,
+    });
+    const url = `ws://127.0.0.1:${running.port}/${VALID_PATH}`;
+    hubs.push({ ...running, path: VALID_PATH, hubId: host.signPub, url });
+    for (let i = 0; i < 10; i++) await probe(url).open();
+    const eleventh = probe(url);
+    await eleventh.closed;
+    expect(eleventh.opened).toBe(false);
+    clock += 9_999;
+    const early = probe(url);
+    await early.closed;
+    expect(early.opened).toBe(false);
+    clock += 1;
+    const again = probe(url);
+    await again.open();
+    expect(again.opened).toBe(true);
+  });
+
+  test("a connection burst past the per-address limit never completes the upgrade", async () => {
+    const h = await hub({ maxConnectionsPerWindow: 3, connectionWindowMs: 10_000 });
+    const held: Probe[] = [];
+    for (let i = 0; i < 3; i++) {
+      const p = probe(h.url);
+      await p.open();
+      held.push(p);
+    }
+    // The 4th from the same address never completes the WebSocket upgrade —
+    // the same silent destroy() the pending cap uses — so no hello can ever
+    // be read off it, and no signature check can run for it.
+    const refused = probe(h.url);
+    const openedFirst = await Promise.race([
+      refused.open().then(() => true),
+      refused.closed.then(() => false),
+    ]).catch(() => false);
+    expect(openedFirst).toBe(false);
+    expect(refused.opened).toBe(false);
+    expect(refused.raw).toEqual([]);
+  });
+
+  test.skipIf(!secondLoopback)("a second address still connects while the first is over its limit", async () => {
+    const h = await hub({ maxConnectionsPerWindow: 2, connectionWindowMs: 10_000 });
+    const first = probe(h.url);
+    await first.open();
+    const second = probe(h.url);
+    await second.open();
+    const refused = probe(h.url);
+    await refused.closed;
+    expect(refused.opened).toBe(false);
+    // A different source address (127.0.0.2, a distinct remote address to
+    // the hub) is not covered by the first address's window: an attacker
+    // flooding from one host can't wedge out peers connecting from elsewhere.
+    // ConnectionRateLimiter's unit tests cover the same rule on every platform.
+    const other = probe(h.url, { localAddress: "127.0.0.2" });
+    await other.open();
+    expect(other.opened).toBe(true);
+  });
+
+  test("an address over its limit can connect again once the window has passed", async () => {
+    let clock = 1_790_000_000_000;
+    const h = await hub({
+      maxConnectionsPerWindow: 2,
+      connectionWindowMs: 1000,
+      authTimeoutMs: 10_000,
+      now: () => clock,
+    });
+    const first = probe(h.url);
+    await first.open();
+    const second = probe(h.url);
+    await second.open();
+    const refused = probe(h.url);
+    await refused.closed;
+    expect(refused.opened).toBe(false);
+
+    // Advance the fake clock past the whole window: the earlier arrivals have
+    // slid out of it, so the same address is admitted again.
+    clock += 1001;
+    const again = probe(h.url);
+    await again.open();
+    expect(again.opened).toBe(true);
+  });
+
   // 1009 is the one non-silent close OUR OWN pre-auth validation produces
   // (the size cap). It is not the only non-silent close a pre-auth socket
   // can see: ws itself closes with 1007/1002 for transport-level protocol
@@ -857,6 +958,27 @@ describe("hub: startup validation", () => {
         now: () => Number.NaN,
       }),
     ).rejects.toThrow(RangeError);
+  });
+
+  test("a malformed connection-rate limit is rejected before anything is allocated", async () => {
+    for (const overrides of [
+      { maxConnectionsPerWindow: 0 },
+      { maxConnectionsPerWindow: -1 },
+      { maxConnectionsPerWindow: 1.5 },
+      { connectionWindowMs: 0 },
+      { connectionWindowMs: Number.NaN },
+    ]) {
+      await expect(
+        startHub({
+          mode: "loopback",
+          host: "127.0.0.1",
+          path: VALID_PATH,
+          hubId: host.signPub,
+          allow: new Map(),
+          ...overrides,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
   });
 
   test("tailscale mode with no whois is rejected before any bind, even for a non-local address", async () => {

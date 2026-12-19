@@ -35,6 +35,7 @@ function deps(overrides: Partial<HandshakeDeps> = {}): HandshakeDeps {
     hubId: host.signPub,
     allow: new Map([[allowed.id, allowed]]),
     helloNonces: new ReplayGuard(HELLO_NONCE_TTL_MS),
+    helloInFlight: new Set(),
     now: () => NOW,
     randomBytes: nacl.randomBytes,
     remote: { address: "100.64.0.9", port: 40000 },
@@ -227,23 +228,81 @@ describe("Handshake: tailscale mode", () => {
     expect(await matched.onHello(helloAs(alice, alice, nonce))).not.toBeNull();
   });
 
+  test("a replayed valid hello is refused before whois, so whois runs once per nonce", async () => {
+    const guard = new ReplayGuard(HELLO_NONCE_TTL_MS);
+    const calls: string[] = [];
+    const whois = {
+      loginFor: async () => (calls.push("whois"), "alice@example.com"),
+    };
+    const d = deps({ mode: "tailscale", helloNonces: guard, whois });
+    const captured = hello(alice);
+
+    // A captured valid hello can otherwise be replayed once per connection
+    // for its whole 60 s skew window, and each replay costs a `tailscale
+    // whois` process spawn. The pre-whois nonce peek must refuse the replay
+    // without recording anything new.
+    expect(await new Handshake(d).onHello(captured)).not.toBeNull();
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(calls).toEqual(["whois"]);
+    // Peeked but not newly recorded by the replays.
+    expect(guard.size).toBe(1);
+  });
+
+  test("copies of one hello sent at once start one whois, and the nonce frees after it", async () => {
+    const releases: ((login: string | null) => void)[] = [];
+    const whois = { loginFor: () => new Promise<string | null>((resolve) => releases.push(resolve)) };
+    const d = deps({ mode: "tailscale", whois });
+    const captured = hello(alice);
+
+    // Both arrive before the first whois answers, so the replay cache is
+    // still empty for this nonce; the in-flight set refuses the copy.
+    const first = new Handshake(d).onHello(captured);
+    expect(await new Handshake(d).onHello({ ...captured })).toBeNull();
+    expect(releases).toHaveLength(1);
+
+    // A whois that fails leaves the nonce unrecorded and no longer in flight,
+    // so a retry of the same hello runs whois again.
+    releases[0]!(null);
+    expect(await first).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
+    const retry = new Handshake(d).onHello({ ...captured });
+    expect(releases).toHaveLength(2);
+    releases[1]!("alice@example.com");
+    expect(await retry).not.toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
+  });
+
   test("a second hello during an in-flight whois keeps the handshake failed", async () => {
     let release!: (login: string | null) => void;
     const whois = { loginFor: () => new Promise<string | null>((resolve) => (release = resolve)) };
-    const hs = new Handshake(deps({ mode: "tailscale", whois }));
+    const d = deps({ mode: "tailscale", whois });
+    const hs = new Handshake(d);
 
     const first = hs.onHello(hello(alice));
     expect(await hs.onHello(hello(alice))).toBeNull();
 
     release("alice@example.com");
     expect(await first).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
   });
 
   test("a rejecting whois fails closed instead of crashing the caller", async () => {
     const whois = { loginFor: () => Promise.reject(new Error("tailscale whois crashed")) };
-    const hs = new Handshake(deps({ mode: "tailscale", whois }));
+    const d = deps({ mode: "tailscale", whois });
+    const hs = new Handshake(d);
     await expect(hs.onHello(hello(alice))).resolves.toBeNull();
     expect(hs.onAuth(answer(alice, toB64u(nacl.randomBytes(32))))).toBeNull();
+    expect(d.helloInFlight.size).toBe(0);
+  });
+
+  test("a clock that breaks after the replay peek throws and still frees the nonce", async () => {
+    let calls = 0;
+    // Calls 1 and 2 are the skew check and the peek; call 3 records the nonce.
+    const d = deps({ now: () => (++calls < 3 ? NOW : Number.NaN) });
+    await expect(new Handshake(d).onHello(hello(alice))).rejects.toThrow(RangeError);
+    expect(calls).toBe(3);
+    expect(d.helloInFlight.size).toBe(0);
   });
 
   test("whois runs only after the signature and skew checks pass", async () => {

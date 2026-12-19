@@ -18,6 +18,9 @@ export interface HandshakeDeps {
   hubId: Uint8Array;
   allow: ReadonlyMap<string, AllowedPeer>;
   helloNonces: ReplayGuard;
+  // Shared by every connection of one hub: nonces of hellos between the
+  // replay peek and the replay record (that is, while whois runs).
+  helloInFlight: Set<string>;
   now: () => number;
   randomBytes: (n: number) => Uint8Array;
   whois?: Whois;
@@ -77,23 +80,38 @@ export class Handshake {
     if (!verifyHello(peer.signPub, deps.hubId, frame.ts, nonce, sig)) return this.fail();
     if (Math.abs(this.clock() - frame.ts) > HELLO_SKEW_MS) return this.fail();
 
-    if (deps.mode === "tailscale") {
-      if (!deps.whois || !peer.tailscaleLogin) return this.fail();
-      let login: string | null;
-      try {
-        login = await deps.whois.loginFor(deps.remote.address, deps.remote.port);
-      } catch {
-        // whois is an availability dependency (process spawn, timeout), not a
-        // security signal; a rejection fails closed the same as a null result
-        // instead of escaping onHello as an unhandled rejection.
-        login = null;
+    // Refuse a replayed nonce BEFORE whois, without recording it: each
+    // tailscale whois is a process spawn, so a captured valid hello replayed
+    // many times within its 60 s skew window must not be able to start one
+    // per connection. Peeking changes nothing about what the cache records:
+    // checkAndRemember() below stays the only recorder, so hellos that fail
+    // whois still can't fill it. A replay sent while the first copy's whois
+    // is still running isn't in the cache yet, so it's refused by the
+    // in-flight set instead.
+    const nonceKey = `${peer.id}:${frame.nonce}`;
+    if (deps.helloInFlight.has(nonceKey) || deps.helloNonces.has(nonceKey, this.clock())) return this.fail();
+    deps.helloInFlight.add(nonceKey);
+    try {
+      if (deps.mode === "tailscale") {
+        if (!deps.whois || !peer.tailscaleLogin) return this.fail();
+        let login: string | null;
+        try {
+          login = await deps.whois.loginFor(deps.remote.address, deps.remote.port);
+        } catch {
+          // whois is an availability dependency (process spawn, timeout), not a
+          // security signal; a rejection fails closed the same as a null result
+          // instead of escaping onHello as an unhandled rejection.
+          login = null;
+        }
+        if (this.state !== "checking") return null;
+        if (login !== peer.tailscaleLogin) return this.fail();
       }
-      if (this.state !== "checking") return null;
-      if (login !== peer.tailscaleLogin) return this.fail();
-    }
 
-    // Recorded last, so only fully valid hellos occupy the cache.
-    if (!deps.helloNonces.checkAndRemember(`${peer.id}:${frame.nonce}`, this.clock())) return this.fail();
+      // Recorded last, so only fully valid hellos occupy the cache.
+      if (!deps.helloNonces.checkAndRemember(nonceKey, this.clock())) return this.fail();
+    } finally {
+      deps.helloInFlight.delete(nonceKey);
+    }
 
     const challenge = deps.randomBytes(NONCE_BYTES);
     if (challenge.length !== NONCE_BYTES) {

@@ -30,6 +30,11 @@ export async function startTestHub(
     path,
     hubId: host.signPub,
     allow: allowFor(...peers),
+    // These tests open dozens of connections from 127.0.0.1 within seconds,
+    // which the production default (10 per 10 s per address) would refuse;
+    // the rate-limit behavior itself is pinned by its own tests, which pass
+    // their own small values here.
+    maxConnectionsPerWindow: 1000,
     ...overrides,
   });
   return { ...hub, path, hubId: host.signPub, url: `ws://127.0.0.1:${hub.port}/${path}` };
