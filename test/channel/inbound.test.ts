@@ -109,16 +109,17 @@ describe("escapeChannelTags", () => {
     expect(escapeChannelTags(input)).toBe(output);
   });
 
-  // Each opens with a bracket the pattern starts from, so the letters after it
-  // are actually checked against the table.
+  // Each word follows a bracket the pattern starts from, so its letters are
+  // checked against the table; the seven-letter ones begin with real
+  // lookalikes (с н а, σ η), so they fail if the table takes too much.
   test("leaves ordinary Cyrillic and Greek words alone", () => {
     expect(escapeChannelTags("<соседи> <λόγο> <точка>")).toBe("<соседи> <λόγο> <точка>");
   });
 
   test("leaves Russian and Greek sentences that do not spell channel alone", () => {
-    const russian = "«Соседи» сказали: «точка», <канал> — не сейчас.";
+    const russian = "«Сначала» сказали: «точка», <канал> — не сейчас.";
     expect(escapeChannelTags(russian)).toBe(russian);
-    const greek = "«Η ώρα» < ο λόγος, ‹κανάλι› — οχί τόρα.";
+    const greek = "«Η ώρα» < ο λόγος, ‹σηκώνει› — οχί τόρα.";
     expect(escapeChannelTags(greek)).toBe(greek);
   });
 
