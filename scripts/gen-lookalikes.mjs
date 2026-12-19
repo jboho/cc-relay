@@ -11,9 +11,12 @@
 //
 // Each data line is "SOURCE ; TARGET ; MA # comment", where SOURCE looks like
 // TARGET. The Latin letter is the target, so a line counts when its target is
-// one of the six letters in either case, "<" or "/". Every source for those
-// targets is a single code point (the script fails if that changes, since a
-// regex character class can't hold a sequence).
+// one of the six letters in either case, "<" or "/". A source whose target is
+// several characters ending in "<" (≪ for "<<") also opens a tag, and one
+// whose target is all slashes (⫽ for "//") also closes one. No source looks
+// like two letters of "channel". Every counted source is a single code point
+// (the script fails if that changes, since a regex character class can't hold
+// a sequence).
 //
 // The runtime matches with the "iu" flags after normalizing input to NFKC, so
 // each source is replaced by its NFKC form (fullwidth and mathematical letters
@@ -62,7 +65,7 @@ for (const line of text.split("\n")) {
   const m = line.match(/^([0-9A-F ]+?)\s*;\s*([0-9A-F ]+?)\s*;\s*MA\b/);
   if (!m) continue;
   const target = String.fromCodePoint(...m[2].trim().split(/\s+/).map((h) => parseInt(h, 16)));
-  const key = target === "<" || target === "/" ? target : target.toLowerCase();
+  const key = target.endsWith("<") ? "<" : /^\/+$/.test(target) ? "/" : target.toLowerCase();
   if (!sources.has(key)) continue;
   const src = m[1].trim().split(/\s+/);
   if (src.length !== 1) throw new Error(`multi-code-point source for ${JSON.stringify(target)}: ${m[1]}`);
@@ -115,3 +118,4 @@ for (const k of LETTERS) console.log(`  ${k}: ${literal(table(k, [...sources.get
 console.log("};");
 console.log(`const OPEN = ${literal(["[", ...table("<", [...sources.get("<"), ...BRACKET_EXTRAS]), "]"])};`);
 console.log(`const SLASH = ${literal(["[", ...table("/", sources.get("/")), "]"])};`);
+console.error(`Also set the Unicode version (${version}) in the comment above the tables and in README.md.`);
