@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { type HubMode } from "../hub/bind.js";
 import { type Interfaces, resolveBindHost } from "../hub/netif.js";
@@ -19,7 +20,9 @@ import { checkLaunch, findClaudeArgv, type ProcLookup } from "../channel/launch.
 import { fingerprint } from "../protocol/card.js";
 import { isReservedAlias, type Identity } from "../protocol/identity.js";
 import type { Io } from "./io.js";
+import { isNvmNode, parseNvmLaunch } from "./node-launch.js";
 import { canConnect, probeHub, type ProbeOutcome, sntpOffset } from "./probe.js";
+import { readMcp } from "./setup.js";
 import { shellQuote } from "../shell-quote.js";
 
 export type Status = "PASS" | "WARN" | "FAIL" | "SKIP";
@@ -140,7 +143,7 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
     }
   }
 
-  checks.push(checkMcp(home, fileExists));
+  checks.push(checkMcp(io, home, fileExists));
 
   const argv = findClaudeArgv(deps.ppid ?? process.ppid, deps.lookup);
   if (!argv.ok) {
@@ -243,22 +246,51 @@ export async function runChecks(io: Io, deps: DoctorDeps = {}): Promise<Check[]>
   return checks;
 }
 
-function checkMcp(home: string, fileExists: (path: string) => boolean): Check {
-  const path = paths(home).mcp;
-  const fail = (detail: string): Check => ({ status: "FAIL", name: "mcp", detail: `${path}: ${detail}` });
-  let entry: { command?: unknown; args?: unknown; env?: { CC_RELAY_HOME?: unknown } } | undefined;
+const NODE_START_TIMEOUT_MS = 10_000;
+
+function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): Check {
+  const { mcp: path, identity } = paths(home);
+  // init --refresh refuses to run before init, so don't suggest it there.
+  const remedy = existsSync(identity) ? "; to rewrite it, run cc-relay init --refresh" : "";
+  const check = (status: Status, detail: string): Check => ({ status, name: "mcp", detail });
+  const fail = (detail: string) => check("FAIL", `${path}: ${detail}${remedy}`);
+  let entry: { command?: unknown; args?: unknown; env?: Record<string, unknown> } | undefined;
   try {
-    entry = JSON.parse(readFileSync(path, "utf8"))?.mcpServers?.["cc-relay"];
+    entry = readMcp(path).servers["cc-relay"] as typeof entry;
   } catch (err) {
-    return fail(errMessage(err));
+    // The same refusal init --refresh would give, which names its own fix.
+    return check("FAIL", errMessage(err));
   }
   if (!entry) return fail('no "cc-relay" server');
-  if (typeof entry.command !== "string" || !fileExists(entry.command)) return fail(`command ${String(entry.command)} doesn't exist`);
-  const args = Array.isArray(entry.args) ? entry.args : [];
-  if (typeof args[0] !== "string" || !fileExists(args[0])) return fail(`${String(args[0])} doesn't exist; re-run cc-relay init after moving the install`);
-  if (args[1] !== "channel" || args.length !== 2) return fail(`args must be [<cli>, "channel"]`);
+  const command = entry.command;
+  if (typeof command !== "string" || !fileExists(command)) {
+    const removed = typeof command === "string" && isNvmNode(command);
+    return fail(`command ${String(command)} doesn't exist${removed ? " (nvm removed that version)" : ""}`);
+  }
+  const all: unknown[] = Array.isArray(entry.args) ? entry.args : [];
+  const nvm = parseNvmLaunch(command, all);
+  if (!nvm && all[0] === "-c") return fail("its start script isn't the one this cc-relay writes (another version wrote it, or someone edited it)");
+  const args = all.slice(nvm?.prefix.length ?? 0);
+  if (typeof args[0] !== "string" || !fileExists(args[0])) return fail(`${String(args[0])} doesn't exist`);
+  if (args[1] !== "channel" || args.length !== 2) return fail(`args must end with <cli>, "channel"`);
   if (entry.env?.CC_RELAY_HOME !== home) return fail(`env.CC_RELAY_HOME must be ${home}`);
-  return { status: "PASS", name: "mcp", detail: `launches ${args[0]} channel` };
+  const launches = `launches ${args[0]} channel`;
+  if (!nvm) {
+    if (!isNvmNode(command)) return check("PASS", launches);
+    return check("WARN", `${launches}, but stops working when nvm removes ${command}${remedy}`);
+  }
+  if (!nvm.installed()) return fail(`nvm has no Node ${nvm.major} installed`);
+  const run = spawnSync(command, [...nvm.prefix, "-p", "process.versions.node"], {
+    encoding: "utf8",
+    env: io.env,
+    timeout: NODE_START_TIMEOUT_MS,
+  });
+  if (run.status !== 0) {
+    const why = run.error?.message ?? (run.stderr.trim().replace(/\s*\n\s*/g, " ") || `exit ${run.status ?? run.signal}`);
+    // No init --refresh here: it would pick the same broken node again.
+    return check("FAIL", `nvm's newest Node ${nvm.major} doesn't start: ${why}; reinstall that version, or remove it with nvm uninstall`);
+  }
+  return check("PASS", `${launches} with nvm's newest Node ${nvm.major} (${run.stdout.trim()})`);
 }
 
 export async function doctor(io: Io, deps: DoctorDeps = {}): Promise<number> {

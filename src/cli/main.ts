@@ -8,7 +8,7 @@ import { IdentityError } from "../protocol/identity.js";
 import { doctor } from "./doctor.js";
 import { type Io, UsageError } from "./io.js";
 import { channel, hub } from "./run.js";
-import { add, card, init, list, remove } from "./setup.js";
+import { add, card, init, list, refresh, remove } from "./setup.js";
 
 export const USAGE = `usage: cc-relay <command>
 
@@ -16,6 +16,7 @@ export const USAGE = `usage: cc-relay <command>
   init --alias <name> --host [--mode lan|tailscale|loopback] [--name <host>]
        [--iface <if>] [--port <n>] [--tailscale-login <login>]
                                            set up this machine as the hub host
+  init --refresh                           update mcp.json after node or cc-relay moved
   card                                     print your card to send to a peer
   add <card> [--confirm <fingerprint>] [--via lan|tailscale] [--tailscale-login <login>]
                                            add a peer (a host's card also links you to its hub);
@@ -86,9 +87,14 @@ async function dispatch(command: string, rest: string[], io: Io): Promise<number
           iface: { type: "string" },
           port: { type: "string" },
           "tailscale-login": { type: "string" },
+          refresh: { type: "boolean" },
         },
       });
       if (positionals.length > 0) throw new UsageError("init takes no positional arguments");
+      if (values.refresh) {
+        if (Object.keys(values).length > 1) throw new UsageError("--refresh takes no other options");
+        return refresh(io);
+      }
       if (values.alias === undefined) throw new UsageError("init needs --alias <name>");
       const mode = oneOf(values.mode, ["lan", "tailscale", "loopback"] as const, "--mode");
       const port = portArg(values.port);

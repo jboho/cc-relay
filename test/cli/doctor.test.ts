@@ -7,14 +7,14 @@ import { afterEach, describe, expect, test } from "vitest";
 import { doctor, type DoctorDeps, GRANT_PROBE_PORTS, runChecks } from "../../src/cli/doctor.js";
 import { canConnect, parseSntp, probeHub } from "../../src/cli/probe.js";
 import { channel, hub } from "../../src/cli/run.js";
-import { add, card, init } from "../../src/cli/setup.js";
+import { add, card, init, refresh } from "../../src/cli/setup.js";
 import { loadHub, loadIdentity, loadLink, loadPeers, paths, saveHub, saveLink } from "../../src/channel/config.js";
 import type { ProcLookup } from "../../src/channel/launch.js";
 import { decodeCard, fingerprint } from "../../src/protocol/card.js";
 import { toB64u } from "../../src/protocol/encoding.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
 import { tempHomes } from "../channel/helpers.js";
-import { fakeIo } from "./helpers.js";
+import { fakeIo, fakeNvm } from "./helpers.js";
 
 const nextHome = tempHomes("cli-doctor");
 
@@ -221,7 +221,75 @@ describe("doctor", () => {
     const { guestHome } = await pair({ startHub: false });
     const cli = JSON.parse(readFileSync(paths(guestHome).mcp, "utf8")).mcpServers["cc-relay"].args[0];
     const checks = await byName(guestHome, healthy({ fileExists: (f) => f !== cli }));
-    expect(checks.mcp).toMatchObject({ status: "FAIL", detail: expect.stringContaining("re-run cc-relay init") });
+    expect(checks.mcp).toMatchObject({ status: "FAIL", detail: expect.stringContaining("run cc-relay init --refresh") });
+  });
+
+  test("a missing node from an nvm version folder says nvm removed it", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const gone = "/Users/you/.nvm/versions/node/v22.13.1/bin/node";
+    const p = paths(guestHome).mcp;
+    const mcp = JSON.parse(readFileSync(p, "utf8"));
+    mcp.mcpServers["cc-relay"].command = gone;
+    writeFileSync(p, JSON.stringify(mcp));
+    const checks = await byName(guestHome, healthy({ fileExists: (f) => f !== gone }));
+    expect(checks.mcp).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/nvm removed that version.*cc-relay init --refresh/) });
+  });
+
+  test("a node path nvm can remove later is a warning", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const [node] = fakeNvm(`${guestHome}-nvm`, ["v22.23.3"]);
+    const p = paths(guestHome).mcp;
+    const mcp = JSON.parse(readFileSync(p, "utf8"));
+    mcp.mcpServers["cc-relay"].command = node;
+    writeFileSync(p, JSON.stringify(mcp));
+    expect((await byName(guestHome, healthy())).mcp).toMatchObject({
+      status: "WARN",
+      detail: expect.stringMatching(/stops working when nvm removes .*cc-relay init --refresh/),
+    });
+  });
+
+  test("before init, the mcp line doesn't suggest init --refresh, which would refuse", async () => {
+    const mcp = (await byName(nextHome(), healthy())).mcp;
+    expect(mcp?.status).toBe("FAIL");
+    expect(mcp?.detail).not.toContain("--refresh");
+  });
+
+  test.each(["{", "[]", "null", '{"mcpServers":[]}', '{"mcpServers":"x"}'])("an mcp config init --refresh won't overwrite says to move it aside: %s", async (content) => {
+    const { guestHome } = await pair({ startHub: false });
+    writeFileSync(paths(guestHome).mcp, content);
+    expect((await byName(guestHome, healthy())).mcp).toMatchObject({
+      status: "FAIL",
+      detail: expect.stringContaining("move it aside, then run cc-relay init --refresh"),
+    });
+  });
+
+  describe("an mcp config that starts nvm's newest node", () => {
+    const CLI = "/opt/cc-relay/dist/cli.js";
+    type Entry = { command: string; args: string[]; env: Record<string, string> };
+    const mcpCheck = async (change: (e: Entry, nvm: string) => void = () => {}) => {
+      const { guestHome } = await pair({ startHub: false });
+      const nvm = `${guestHome}-nvm`;
+      const [node] = fakeNvm(nvm, ["v22.9.0", "v22.23.3", "v24.15.0"]);
+      expect(refresh({ ...fakeIo(guestHome), nodePath: node ?? "" })).toBe(0);
+      const p = paths(guestHome).mcp;
+      const mcp = JSON.parse(readFileSync(p, "utf8"));
+      change(mcp.mcpServers["cc-relay"], nvm);
+      writeFileSync(p, JSON.stringify(mcp));
+      return (await byName(guestHome, healthy())).mcp;
+    };
+
+    test("passes as init --refresh writes it, and names the node that starts", async () => {
+      expect(await mcpCheck()).toMatchObject({ status: "PASS", detail: `launches ${CLI} channel with nvm's newest Node 22 (22.23.3)` });
+    });
+
+    test.each<[string, (e: Entry, nvm: string) => void, RegExp]>([
+      ["a major nvm doesn't have", (e, nvm) => (e.args[3] = `${nvm}/versions/node/v20.`), /nvm has no Node 20 installed; .*cc-relay init --refresh/],
+      ["a node that won't run", (_, nvm) => writeFileSync(`${nvm}/versions/node/v22.23.3/bin/node`, "#!/bin/sh\necho one >&2\necho two >&2\nexit 1\n"), /newest Node 22 doesn't start: one two; reinstall that version, or remove it with nvm uninstall$/],
+      ["an edited script", (e) => (e.args[1] = "exec node"), /start script isn't the one this cc-relay writes.*cc-relay init --refresh/],
+      ["an extra argument", (e) => e.args.push("--x"), /args must end with <cli>, "channel"/],
+    ])("fails with %s", async (_, change, detail) => {
+      expect(await mcpCheck(change)).toMatchObject({ status: "FAIL", detail: expect.stringMatching(detail) });
+    });
   });
 
   test.each([

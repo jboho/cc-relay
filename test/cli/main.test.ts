@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +91,9 @@ describe("main", () => {
     [["init", "--alias", "a", "--host", "--mode", "wan"], "--mode must be one of"],
     [["init", "--alias", "a", "--host", "--port", "70000"], "--port must be"],
     [["init", "--alias", "a", "--host", "--port", "1e3"], "--port must be"],
+    [["init", "--refresh", "--alias", "a"], "--refresh takes no other options"],
+    [["init", "--refresh", "--host"], "--refresh takes no other options"],
+    [["init", "--refresh", "extra"], "init takes no positional arguments"],
     [["add"], "expected exactly one card"],
     [["add", "x", "y"], "expected exactly one card"],
     [["add", "x", "--via", "carrier-pigeon"], "--via must be one of"],
@@ -111,6 +114,17 @@ describe("main", () => {
     expect(await main(["init", "--alias", "alice", "--host", "--mode", "loopback", "--port", "23456", "--name", "127.0.0.1"], fakeIo(home))).toBe(0);
     expect(loadIdentity(home).alias).toBe("alice");
     expect(loadHub(home)).toMatchObject({ mode: "loopback", port: 23456, name: "127.0.0.1" });
+  });
+
+  test("init --refresh rewrites mcp.json on an initialised machine, and fails cleanly on a new one", async () => {
+    const home = nextHome();
+    const io = fakeIo(home);
+    expect(await main(["init", "--refresh"], io)).toBe(1);
+    expect(io.stderr).toHaveLength(1);
+    expect(await main(["init", "--alias", "alice"], fakeIo(home))).toBe(0);
+    rmSync(paths(home).mcp);
+    expect(await main(["init", "--refresh"], fakeIo(home))).toBe(0);
+    expect(existsSync(paths(home).mcp)).toBe(true);
   });
 
   test("a problem the user can fix prints one line and exits 1, without a stack trace", async () => {
