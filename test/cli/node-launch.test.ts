@@ -16,13 +16,13 @@ describe("nodeLaunch", () => {
     mkdirSync(project, { recursive: true });
     writeFileSync(join(project, "package.json"), "{}");
     writeFileSync(join(project, ".npmrc"), "prefix=/tmp/x\n");
-    writeFileSync(join(project, "node"), "#!/bin/sh\necho decoy\n", { mode: 0o755 });
+    for (const name of ["node", "sort", "tail"]) writeFileSync(join(project, name), "#!/bin/sh\necho decoy\n", { mode: 0o755 });
     const launch = nodeLaunch(node ?? "");
     expect(launch.node).toBe("nvm's newest Node 22");
     const out = execFileSync(launch.command, [...launch.prefix, "/a b/cli.js", "channel"], {
       cwd: project,
       encoding: "utf8",
-      env: { PATH: `${project}:/usr/bin:/bin`, npm_config_prefix: "/tmp/x" },
+      env: { PATH: project, npm_config_prefix: "/tmp/x" },
     });
     expect(out).toBe("22.13.1\n/a b/cli.js\nchannel\n");
   });
@@ -39,7 +39,7 @@ describe("parseNvmLaunch", () => {
   const { command, prefix } = nodeLaunch("/n/versions/node/v22.13.1/bin/node");
 
   test("reads back what nodeLaunch wrote", () => {
-    expect(parseNvmLaunch(command, [...prefix, "/cli.js", "channel"])).toEqual({ major: "22", prefix });
+    expect(parseNvmLaunch(command, [...prefix, "/cli.js", "channel"])).toMatchObject({ major: "22", prefix });
   });
 
   test.each<[string, string, unknown[]]>([

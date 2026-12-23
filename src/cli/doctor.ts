@@ -22,6 +22,7 @@ import { isReservedAlias, type Identity } from "../protocol/identity.js";
 import type { Io } from "./io.js";
 import { isNvmNode, parseNvmLaunch } from "./node-launch.js";
 import { canConnect, probeHub, type ProbeOutcome, sntpOffset } from "./probe.js";
+import { readMcp } from "./setup.js";
 import { shellQuote } from "../shell-quote.js";
 
 export type Status = "PASS" | "WARN" | "FAIL" | "SKIP";
@@ -250,19 +251,15 @@ const NODE_START_TIMEOUT_MS = 10_000;
 function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): Check {
   const { mcp: path, identity } = paths(home);
   // init --refresh refuses to run before init, so don't suggest it there.
-  const refreshable = existsSync(identity);
-  const remedy = refreshable ? "; to rewrite it, run cc-relay init --refresh" : "";
+  const remedy = existsSync(identity) ? "; to rewrite it, run cc-relay init --refresh" : "";
   const check = (status: Status, detail: string): Check => ({ status, name: "mcp", detail });
   const fail = (detail: string) => check("FAIL", `${path}: ${detail}${remedy}`);
   let entry: { command?: unknown; args?: unknown; env?: Record<string, unknown> } | undefined;
   try {
-    entry = JSON.parse(readFileSync(path, "utf8"))?.mcpServers?.["cc-relay"];
+    entry = readMcp(path).servers["cc-relay"] as typeof entry;
   } catch (err) {
-    // init --refresh won't overwrite a file it can't read.
-    if (err instanceof SyntaxError && refreshable) {
-      return check("FAIL", `${path}: ${err.message}; move it aside, then run cc-relay init --refresh`);
-    }
-    return fail(errMessage(err));
+    // The same refusal init --refresh would give, which names its own fix.
+    return check("FAIL", errMessage(err));
   }
   if (!entry) return fail('no "cc-relay" server');
   const command = entry.command;
@@ -272,6 +269,7 @@ function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): 
   }
   const all: unknown[] = Array.isArray(entry.args) ? entry.args : [];
   const nvm = parseNvmLaunch(command, all);
+  if (!nvm && all[0] === "-c") return fail("its start script isn't the one this cc-relay writes (another version wrote it, or someone edited it)");
   const args = all.slice(nvm?.prefix.length ?? 0);
   if (typeof args[0] !== "string" || !fileExists(args[0])) return fail(`${String(args[0])} doesn't exist`);
   if (args[1] !== "channel" || args.length !== 2) return fail(`args must end with <cli>, "channel"`);
@@ -281,6 +279,7 @@ function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): 
     if (!isNvmNode(command)) return check("PASS", launches);
     return check("WARN", `${launches}, but stops working when nvm removes ${command}${remedy}`);
   }
+  if (!nvm.installed()) return fail(`nvm has no Node ${nvm.major} installed`);
   const run = spawnSync(command, [...nvm.prefix, "-p", "process.versions.node"], {
     encoding: "utf8",
     env: io.env,
@@ -288,7 +287,8 @@ function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): 
   });
   if (run.status !== 0) {
     const why = run.error?.message ?? (run.stderr.trim().replace(/\s*\n\s*/g, " ") || `exit ${run.status ?? run.signal}`);
-    return fail(`nvm's Node ${nvm.major} doesn't start: ${why}`);
+    // No init --refresh here: it would pick the same broken node again.
+    return check("FAIL", `nvm's newest Node ${nvm.major} doesn't start: ${why}; reinstall that version, or remove it with nvm uninstall`);
   }
   return check("PASS", `${launches} with nvm's newest Node ${nvm.major} (${run.stdout.trim()})`);
 }

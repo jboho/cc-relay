@@ -254,9 +254,9 @@ describe("doctor", () => {
     expect(mcp?.detail).not.toContain("--refresh");
   });
 
-  test("an mcp config that isn't JSON says to move it aside, since init --refresh won't overwrite it", async () => {
+  test.each(["{", "[]", "null", '{"mcpServers":[]}', '{"mcpServers":"x"}'])("an mcp config init --refresh won't overwrite says to move it aside: %s", async (content) => {
     const { guestHome } = await pair({ startHub: false });
-    writeFileSync(paths(guestHome).mcp, "{");
+    writeFileSync(paths(guestHome).mcp, content);
     expect((await byName(guestHome, healthy())).mcp).toMatchObject({
       status: "FAIL",
       detail: expect.stringContaining("move it aside, then run cc-relay init --refresh"),
@@ -283,9 +283,9 @@ describe("doctor", () => {
     });
 
     test.each<[string, (e: Entry, nvm: string) => void, RegExp]>([
-      ["a major nvm doesn't have", (e, nvm) => (e.args[3] = `${nvm}/versions/node/v20.`), /nvm's Node 20 doesn't start: .*v20\..*cc-relay init --refresh/],
-      ["a node that won't run", (_, nvm) => writeFileSync(`${nvm}/versions/node/v22.23.3/bin/node`, "#!/bin/sh\necho one >&2\necho two >&2\nexit 1\n"), /doesn't start: one two; .*cc-relay init --refresh/],
-      ["an edited script", (e) => (e.args[1] = "exec node"), /args must end with <cli>, "channel".*cc-relay init --refresh/],
+      ["a major nvm doesn't have", (e, nvm) => (e.args[3] = `${nvm}/versions/node/v20.`), /nvm has no Node 20 installed; .*cc-relay init --refresh/],
+      ["a node that won't run", (_, nvm) => writeFileSync(`${nvm}/versions/node/v22.23.3/bin/node`, "#!/bin/sh\necho one >&2\necho two >&2\nexit 1\n"), /newest Node 22 doesn't start: one two; reinstall that version, or remove it with nvm uninstall$/],
+      ["an edited script", (e) => (e.args[1] = "exec node"), /start script isn't the one this cc-relay writes.*cc-relay init --refresh/],
       ["an extra argument", (e) => e.args.push("--x"), /args must end with <cli>, "channel"/],
     ])("fails with %s", async (_, change, detail) => {
       expect(await mcpCheck(change)).toMatchObject({ status: "FAIL", detail: expect.stringMatching(detail) });

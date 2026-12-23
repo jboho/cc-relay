@@ -124,9 +124,9 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 // The rest of the file is kept, so servers someone added by hand survive. A
 // file that can't be merged into is refused rather than replaced.
-function existingMcp(path: string): { file: Record<string, unknown>; servers: Record<string, unknown> } {
+export function readMcp(path: string): { file: Record<string, unknown>; servers: Record<string, unknown> } {
   const unusable = (cause?: unknown) =>
-    new ConfigError(`${path} isn't a valid MCP config; move it aside, then run cc-relay init --refresh again`, "invalid", { cause });
+    new ConfigError(`${path} isn't a valid MCP config; move it aside, then run cc-relay init --refresh`, "invalid", { cause });
   let file: unknown;
   try {
     file = readJson(path, "mcp config");
@@ -141,13 +141,13 @@ function existingMcp(path: string): { file: Record<string, unknown>; servers: Re
   return { file, servers };
 }
 
-// mcp.json records where node and this cli were at init; both can move when
-// node is upgraded or cc-relay is reinstalled.
+// mcp.json records where node and this cli were at init. Either can go away
+// later: an uninstalled node version, a moved or reinstalled cc-relay.
 export function refresh(io: Io): number {
   const home = relayHome(io.env);
   loadIdentity(home);
   const path = paths(home).mcp;
-  const { file, servers } = existingMcp(path);
+  const { file, servers } = readMcp(path);
   const node = nodeLaunch(io.nodePath);
   writeJsonAtomic(path, { ...file, mcpServers: { ...servers, "cc-relay": mcpServer(io, home, node) } });
   io.out(`${path} now starts ${io.cliPath} with ${node.node}`);
