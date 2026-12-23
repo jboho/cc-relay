@@ -69,7 +69,21 @@ cd ~/Code/cc-relay
 pnpm install && pnpm build
 ```
 
-Put a `cc-relay` command on your PATH. Point it at wherever you cloned the repo — the path below assumes `~/Code/cc-relay`. This wrapper records node's full path when you create it, so it keeps working after an `nvm use` or other version switch, and from shells that don't load your `~/.zshrc` (Claude Code's `!` commands, for example):
+Put a `cc-relay` command on your PATH. Point it at wherever you cloned the repo — the path below assumes `~/Code/cc-relay`. The wrapper doesn't depend on your shell's PATH, so it works from shells that don't load your `~/.zshrc` (Claude Code's `!` commands, for example), and after an `nvm use`.
+
+If you installed Node with [nvm](https://github.com/nvm-sh/nvm), this wrapper runs the newest Node you have installed of the current major version (22, say), so it keeps working after you upgrade to a newer 22.x:
+
+```bash
+mkdir -p ~/.local/bin
+cat > ~/.local/bin/cc-relay <<EOF
+#!/bin/sh
+newest=\$(printf '%s\n' "$NVM_DIR/versions/node/v$("$NVM_BIN/node" -p 'process.versions.node.split(".")[0]')."*/bin/node | sort -V | tail -n 1)
+exec "\$newest" "$HOME/Code/cc-relay/dist/cli.js" "\$@"
+EOF
+chmod +x ~/.local/bin/cc-relay
+```
+
+Without nvm, record node's full path instead, and re-create the wrapper if that path stops working:
 
 ```bash
 mkdir -p ~/.local/bin
@@ -81,6 +95,18 @@ chmod +x ~/.local/bin/cc-relay
 ```
 
 If `~/.local/bin` isn't on your PATH, add it in `~/.zprofile`, which zsh login shells read (macOS terminals are login shells). After you rebuild or move the repo, re-run `cc-relay doctor`; it checks the paths Claude Code will use.
+
+### Node upgrades
+
+`cc-relay init` writes `mcp.json`, which tells Claude Code how to start the channel. If the node that ran `init` came from nvm, `mcp.json` starts the newest version nvm has of that major, the same way as the wrapper above, so a newer 22.x doesn't break it. Otherwise it records node's full path.
+
+If the `mcp` line of `cc-relay doctor` says WARN or FAIL, for example after you upgrade Node or move the repo, or because an older cc-relay wrote your `mcp.json`, run:
+
+```bash
+cc-relay init --refresh
+```
+
+It replaces only the `cc-relay` entry in `mcp.json`, with the node and the cc-relay that run the command, and prints both. Your identity, peers, hub and any other server in that file stay as they are. Restart any relay sessions afterwards. If `cc-relay` itself no longer starts, or you want another major version of Node (24 instead of 22, say), re-create the wrapper above first.
 
 ## Set up
 

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import nacl from "tweetnacl";
 import { describe, expect, test } from "vitest";
-import { add, card, init, list, remove } from "../../src/cli/setup.js";
+import { add, card, init, list, refresh, remove } from "../../src/cli/setup.js";
 import { UsageError } from "../../src/cli/io.js";
 import { checkLaunch } from "../../src/channel/launch.js";
 import {
@@ -19,7 +19,8 @@ import {
 import { decodeCard, encodeCard, fingerprint } from "../../src/protocol/card.js";
 import { generateIdentity } from "../../src/protocol/identity.js";
 import { tempHomes } from "../channel/helpers.js";
-import { fakeIo } from "./helpers.js";
+import { nodeLaunch } from "../../src/cli/node-launch.js";
+import { fakeIo, fakeNvm } from "./helpers.js";
 
 const nextHome = tempHomes("cli-setup");
 
@@ -53,6 +54,18 @@ describe("init", () => {
     });
     expect(loadHub(home)).toBeUndefined();
     expect(io.stdout.join("\n")).toContain(`--mcp-config ${p.mcp} --settings ${p.settings} --permission-mode manual`);
+  });
+
+  test("with an nvm node, the mcp config starts the channel with nvm's newest node of that major", async () => {
+    const home = nextHome();
+    const nvm = `${home}-nvm`;
+    const [node] = fakeNvm(nvm, ["v22.23.3"]);
+    expect(await init({ ...fakeIo(home), nodePath: node ?? "" }, { alias: "alice" })).toBe(0);
+    expect(JSON.parse(readFileSync(paths(home).mcp, "utf8")).mcpServers["cc-relay"]).toEqual({
+      command: "/bin/sh",
+      args: ["-c", expect.any(String), "sh", `${nvm}/versions/node/v22.`, "/opt/cc-relay/dist/cli.js", "channel"],
+      env: { CC_RELAY_HOME: home },
+    });
   });
 
   test("refuses to run twice, and leaves the first identity alone", async () => {
@@ -132,6 +145,59 @@ describe("init", () => {
     const p = paths(home);
     await expect(init(fakeIo(home), { alias: "user" })).rejects.toThrow(/reserved/);
     for (const f of [p.identity, p.peers, p.settings, p.mcp, p.hub]) expect(existsSync(f)).toBe(false);
+  });
+});
+
+describe("refresh", () => {
+  const readMcp = (home: string) => JSON.parse(readFileSync(paths(home).mcp, "utf8"));
+
+  test("points the mcp config at the running node and cli, and changes no other file", async () => {
+    const { home } = await fresh("alice", true);
+    const p = paths(home);
+    const others = [p.identity, p.peers, p.settings, p.hub];
+    const before = others.map((f) => readFileSync(f, "utf8"));
+    const nvm = `${home}-nvm`;
+    const [node] = fakeNvm(nvm, ["v22.23.3"]);
+    const io = { ...fakeIo(home), nodePath: node ?? "", cliPath: "/new/place/dist/cli.js" };
+    expect(refresh(io)).toBe(0);
+    const { command, prefix } = nodeLaunch(node ?? "");
+    expect(readMcp(home)).toEqual({
+      mcpServers: {
+        "cc-relay": { command, args: [...prefix, "/new/place/dist/cli.js", "channel"], env: { CC_RELAY_HOME: home } },
+      },
+    });
+    expect(statSync(p.mcp).mode & 0o777).toBe(0o600);
+    expect(others.map((f) => readFileSync(f, "utf8"))).toEqual(before);
+    expect(io.stdout[0]).toContain("now starts /new/place/dist/cli.js with nvm's newest Node 22");
+    expect(io.stdout[1]).toContain("Restart any relay sessions");
+  });
+
+  test("keeps other servers and settings someone added to mcp.json", async () => {
+    const { home } = await fresh("alice");
+    const other = { command: "/bin/other", args: [] };
+    writeFileSync(paths(home).mcp, JSON.stringify({ extra: 1, mcpServers: { other, "cc-relay": { command: "/gone/node" } } }));
+    expect(refresh(fakeIo(home))).toBe(0);
+    expect(readMcp(home)).toMatchObject({ extra: 1, mcpServers: { other, "cc-relay": { command: "/usr/local/bin/node" } } });
+  });
+
+  test("recreates a missing mcp.json", async () => {
+    const { home } = await fresh("alice");
+    rmSync(paths(home).mcp);
+    expect(refresh(fakeIo(home))).toBe(0);
+    expect(readMcp(home).mcpServers["cc-relay"].command).toBe("/usr/local/bin/node");
+  });
+
+  test.each(["{not json", "[]", "null", '{"mcpServers":[]}', '{"mcpServers":"x"}'])("refuses to overwrite an mcp.json it can't merge into: %s", async (content) => {
+    const { home } = await fresh("alice");
+    writeFileSync(paths(home).mcp, content);
+    expect(() => refresh(fakeIo(home))).toThrow(expect.objectContaining({ code: "invalid", message: expect.stringContaining("move it aside") }));
+    expect(readFileSync(paths(home).mcp, "utf8")).toBe(content);
+  });
+
+  test("before init, it fails and creates nothing", () => {
+    const home = nextHome();
+    expect(() => refresh(fakeIo(home))).toThrow(expect.objectContaining({ code: "missing" }));
+    expect(existsSync(paths(home).mcp)).toBe(false);
   });
 });
 

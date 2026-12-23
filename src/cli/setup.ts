@@ -16,6 +16,7 @@ import {
   loadPeers,
   makePeer,
   paths,
+  readJson,
   relayHome,
   removeLink,
   saveHub,
@@ -29,6 +30,7 @@ import {
 } from "../channel/config.js";
 import { SEND_TOOL } from "../channel/launch.js";
 import { type Io, UsageError } from "./io.js";
+import { nodeLaunch } from "./node-launch.js";
 
 // disableBypassPermissionsMode is defense in depth: the launch check already
 // refuses the bypass flags, and this makes Claude Code itself refuse them too.
@@ -37,12 +39,8 @@ export function relaySettings(): unknown {
   return { permissions: { ask: [SEND_TOOL], disableBypassPermissionsMode: "disable" } };
 }
 
-export function mcpConfig(io: Io, home: string): unknown {
-  return {
-    mcpServers: {
-      "cc-relay": { command: io.nodePath, args: [io.cliPath, "channel"], env: { CC_RELAY_HOME: home } },
-    },
-  };
+function mcpServer(io: Io, home: string, node = nodeLaunch(io.nodePath)): unknown {
+  return { command: node.command, args: [...node.prefix, io.cliPath, "channel"], env: { CC_RELAY_HOME: home } };
 }
 
 export function launchAlias(home: string): string {
@@ -106,7 +104,7 @@ export async function init(io: Io, opts: InitOptions): Promise<number> {
   if (existsSync(p.peers)) loadPeers(home, identity);
   else savePeers(home, identity, []);
   writeJsonAtomic(p.settings, relaySettings());
-  writeJsonAtomic(p.mcp, mcpConfig(io, home));
+  writeJsonAtomic(p.mcp, { mcpServers: { "cc-relay": mcpServer(io, home) } });
   // A retry without --host clears any hub.json left by an earlier failed
   // --host attempt, so the machine doesn't silently keep acting as a host.
   if (hub) saveHub(home, hub);
@@ -119,6 +117,41 @@ export async function init(io: Io, opts: InitOptions): Promise<number> {
   io.out("Add this to ~/.zshrc, then start relay sessions with claude-relay:");
   io.out(launchAlias(home));
   io.out("Next: send your card (cc-relay card) to a peer, and add theirs with cc-relay add.");
+  return 0;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// The rest of the file is kept, so servers someone added by hand survive. A
+// file that can't be merged into is refused rather than replaced.
+function existingMcp(path: string): { file: Record<string, unknown>; servers: Record<string, unknown> } {
+  const unusable = (cause?: unknown) =>
+    new ConfigError(`${path} isn't a valid MCP config; move it aside, then run cc-relay init --refresh again`, "invalid", { cause });
+  let file: unknown;
+  try {
+    file = readJson(path, "mcp config");
+  } catch (err) {
+    if (err instanceof ConfigError && err.code === "invalid") throw unusable(err);
+    throw err;
+  }
+  if (file === undefined) return { file: {}, servers: {} };
+  if (!isObject(file)) throw unusable();
+  const servers = file.mcpServers ?? {};
+  if (!isObject(servers)) throw unusable();
+  return { file, servers };
+}
+
+// mcp.json records where node and this cli were at init; both can move when
+// node is upgraded or cc-relay is reinstalled.
+export function refresh(io: Io): number {
+  const home = relayHome(io.env);
+  loadIdentity(home);
+  const path = paths(home).mcp;
+  const { file, servers } = existingMcp(path);
+  const node = nodeLaunch(io.nodePath);
+  writeJsonAtomic(path, { ...file, mcpServers: { ...servers, "cc-relay": mcpServer(io, home, node) } });
+  io.out(`${path} now starts ${io.cliPath} with ${node.node}`);
+  io.out("Restart any relay sessions to use it.");
   return 0;
 }
 
