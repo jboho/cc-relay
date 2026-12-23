@@ -275,8 +275,10 @@ function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): 
   if (args[1] !== "channel" || args.length !== 2) return fail(`args must end with <cli>, "channel"`);
   if (entry.env?.CC_RELAY_HOME !== home) return fail(`env.CC_RELAY_HOME must be ${home}`);
   const launches = `launches ${args[0]} channel`;
+  const starts = (detail: string) =>
+    args[0] === io.cliPath ? check("PASS", detail) : check("WARN", `${detail}, not this install (${io.cliPath})${remedy}`);
   if (!nvm) {
-    if (!isNvmNode(command)) return check("PASS", launches);
+    if (!isNvmNode(command)) return starts(launches);
     return check("WARN", `${launches}, but stops working when nvm removes ${command}${remedy}`);
   }
   if (!nvm.installed()) return fail(`nvm has no Node ${nvm.major} installed`);
@@ -290,7 +292,7 @@ function checkMcp(io: Io, home: string, fileExists: (path: string) => boolean): 
     // No init --refresh here: it would pick the same broken node again.
     return check("FAIL", `nvm's newest Node ${nvm.major} doesn't start: ${why}; reinstall that version, or remove it with nvm uninstall`);
   }
-  return check("PASS", `${launches} with nvm's newest Node ${nvm.major} (${run.stdout.trim()})`);
+  return starts(`${launches} with nvm's newest Node ${nvm.major} (${run.stdout.trim()})`);
 }
 
 export async function doctor(io: Io, deps: DoctorDeps = {}): Promise<number> {

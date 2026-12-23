@@ -96,11 +96,27 @@ chmod +x ~/.local/bin/cc-relay
 
 If `~/.local/bin` isn't on your PATH, add it in `~/.zprofile`, which zsh login shells read (macOS terminals are login shells). After you rebuild or move the repo, re-run `cc-relay doctor`; it checks the paths Claude Code will use.
 
+### Install from a package file
+
+In a clone where you've run `pnpm install`, `npm pack` writes `cc-relay-VERSION.tgz`, which installs on another machine without the source or a build step. Install it into a folder of its own:
+
+```bash
+npm install --prefix ~/.local/share/cc-relay ./cc-relay-VERSION.tgz
+```
+
+To upgrade, run the same command with the newer file, then restart any relay sessions and, on the host, `cc-relay hub`.
+
+A clone installs the exact dependency versions in `pnpm-lock.yaml`. The package doesn't: npm picks the newest version of each indirect dependency that its range allows.
+
+Don't use `npm install -g` with nvm: it puts cc-relay inside one Node version's folder, so removing that version removes cc-relay too.
+
+Then create the `cc-relay` command as above, with `$HOME/.local/share/cc-relay/node_modules/cc-relay/dist/cli.js` in place of `$HOME/Code/cc-relay/dist/cli.js`. If this machine already ran cc-relay from a clone, run `cc-relay init --refresh`, then restart any relay sessions and, on the host, `cc-relay hub`; until then they keep running the clone.
+
 ### Node upgrades
 
 `cc-relay init` writes `mcp.json`, which tells Claude Code how to start the channel. If the node that ran `init` came from nvm, `mcp.json` starts the newest version nvm has of that major, the same way as the wrapper above, so it keeps working after you remove an older 22.x. Otherwise it records node's full path.
 
-If the `mcp` line of `cc-relay doctor` says WARN or FAIL, for example after you remove a Node version or move the repo, or because an older cc-relay wrote your `mcp.json`, run:
+If the `mcp` line of `cc-relay doctor` says WARN or FAIL, for example after you remove a Node version, move the repo or install cc-relay in a second place, or because an older cc-relay wrote your `mcp.json`, run:
 
 ```bash
 cc-relay init --refresh
@@ -211,7 +227,10 @@ From the [M3–M4 "As built" notes](.ai/docs/plans/2026-09-23-cc-relay-m3-m4.md#
 pnpm test        # vitest (includes a local end-to-end run: real hub process + two channel processes)
 pnpm typecheck
 pnpm build
+npm pack         # rebuild dist/ from scratch and write the installable cc-relay-VERSION.tgz
 ```
+
+The version number lives only in `package.json`; `cc-relay --version` and the channel both read it from there.
 
 ## Tech stack
 

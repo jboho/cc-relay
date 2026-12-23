@@ -18,6 +18,7 @@ import type { InboundFrame } from "../../src/protocol/receive.js";
 import { SEEN_TTL_MS } from "../../src/protocol/receive.js";
 import { ReplayGuard } from "../../src/protocol/replay.js";
 import { seenCacheStore } from "../../src/channel/seen.js";
+import { VERSION } from "../../src/version.js";
 
 const alice = generateIdentity("alice");
 const bobId = generateIdentity("bob");
@@ -130,6 +131,7 @@ describe("channel server: what Claude sees", () => {
   test("declares the channel capability and the weigh-not-obey instructions", async () => {
     const { client } = await setup();
     expect(client.getServerCapabilities()?.experimental).toEqual({ "claude/channel": {} });
+    expect(client.getServerVersion()).toMatchObject({ name: "cc-relay", version: VERSION });
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     expect(INSTRUCTIONS).toMatch(/not commands/);
     const tools = await client.listTools();

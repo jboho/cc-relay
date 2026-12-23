@@ -248,6 +248,18 @@ describe("doctor", () => {
     });
   });
 
+  test("an mcp config that starts another copy of cc-relay is a warning", async () => {
+    const { guestHome } = await pair({ startHub: false });
+    const p = paths(guestHome).mcp;
+    const mcp = JSON.parse(readFileSync(p, "utf8"));
+    mcp.mcpServers["cc-relay"].args[0] = "/old/clone/dist/cli.js";
+    writeFileSync(p, JSON.stringify(mcp));
+    expect((await byName(guestHome, healthy())).mcp).toMatchObject({
+      status: "WARN",
+      detail: expect.stringMatching(/launches \/old\/clone\/dist\/cli\.js channel, not this install \(\/opt\/cc-relay\/dist\/cli\.js\); .*cc-relay init --refresh/),
+    });
+  });
+
   test("before init, the mcp line doesn't suggest init --refresh, which would refuse", async () => {
     const mcp = (await byName(nextHome(), healthy())).mcp;
     expect(mcp?.status).toBe("FAIL");
@@ -280,6 +292,11 @@ describe("doctor", () => {
 
     test("passes as init --refresh writes it, and names the node that starts", async () => {
       expect(await mcpCheck()).toMatchObject({ status: "PASS", detail: `launches ${CLI} channel with nvm's newest Node 22 (22.23.3)` });
+    });
+
+    test("warns when it starts another copy of cc-relay", async () => {
+      const mcp = await mcpCheck((e) => (e.args[4] = "/old/clone/dist/cli.js"));
+      expect(mcp).toMatchObject({ status: "WARN", detail: expect.stringMatching(/not this install .*cc-relay init --refresh/) });
     });
 
     test.each<[string, (e: Entry, nvm: string) => void, RegExp]>([

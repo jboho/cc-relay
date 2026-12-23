@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,6 +72,14 @@ describe("main", () => {
       expect(io.stdout).toEqual([USAGE]);
       expect(io.stderr).toEqual([]);
     }
+  });
+
+  test("--version prints package.json's version on stdout and exits 0", async () => {
+    const io = fakeIo(nextHome());
+    expect(await main(["--version"], io)).toBe(0);
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(io.stdout).toEqual([pkg.version]);
+    expect(io.stderr).toEqual([]);
   });
 
   test("a subcommand followed by --help or -h prints usage on stdout and exits 0, same as bare --help", async () => {
