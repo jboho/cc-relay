@@ -55,6 +55,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: npm install --prefix "$RUNNER_TEMP/installed" ./cc-relay-*.tgz
       - name: Run the installed package
+        timeout-minutes: 3
         working-directory: ${{ runner.temp }}
         env:
           CC_RELAY_HOME: ${{ runner.temp }}/relay-home
@@ -87,6 +88,7 @@ jobs:
             done
           } | "$cc_relay" channel > channel.log 2>&1 || { cat channel.log; exit 1; }
           cat channel.log
+          grep -qF '"claude/channel":{}' channel.log
           grep -q '"name":"send"' channel.log
           grep -q 'connected to hub' channel.log
           kill "$hub"
