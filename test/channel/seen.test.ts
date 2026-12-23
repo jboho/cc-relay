@@ -273,7 +273,9 @@ describe("seenCacheStore", () => {
 
   test("a breaker file whose pid is running but started after it was written is cleared", () => {
     const path = homeWithSeen();
-    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    // The lock is only taken on a second try, after the breaker is cleared, and
+    // reading a start time (ps) can take over 50 ms on a busy machine.
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path));
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
     const pid = runningProcess();
@@ -287,7 +289,7 @@ describe("seenCacheStore", () => {
 
   test("a breaker file left by a process that has exited is cleared", () => {
     const path = homeWithSeen();
-    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path, { lockWaitMs: 50 }));
+    const guard = new ReplayGuard(TTL, 100, seenCacheStore(path));
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
     writeFileSync(`${path}.lock.break`, String(dead), { mode: 0o600 });
@@ -366,6 +368,17 @@ describe("seenCacheStore", () => {
     expect((err as AggregateError).errors[0]).toBe(first);
     // What the session is told: the remedy first, then the release failure.
     expect(seenCacheProblem(err)).toMatch(/is damaged.*then delete the file\. Releasing the lock then failed too: .*seen\.json\.lock is not a regular file/);
+  });
+
+  test("a first error without a final period still reads as its own sentence", () => {
+    const path = homeWithSeen();
+    const err = thrownBy(() =>
+      seenCacheStore(path).locked(() => {
+        breakRelease(path);
+        throw new Error("write failed");
+      }),
+    );
+    expect((err as Error).message).toMatch(/^write failed\. Releasing the lock then failed too: .*is not a regular file/);
   });
 
   // Root ignores the mode, so there the unlink would succeed.
