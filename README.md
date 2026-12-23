@@ -96,6 +96,18 @@ chmod +x ~/.local/bin/cc-relay
 
 If `~/.local/bin` isn't on your PATH, add it in `~/.zprofile`, which zsh login shells read (macOS terminals are login shells). After you rebuild or move the repo, re-run `cc-relay doctor`; it checks the paths Claude Code will use.
 
+### Install from a package file
+
+`npm pack` in a clone writes `cc-relay-VERSION.tgz`, which installs on another machine without the source or a build step. Install it into a folder of its own:
+
+```bash
+npm install --prefix ~/.local/share/cc-relay ./cc-relay-0.1.0.tgz
+```
+
+Don't use `npm install -g` with nvm: it puts cc-relay inside one Node version's folder, so removing that version removes cc-relay too.
+
+Then create the `cc-relay` command as above, with `$HOME/.local/share/cc-relay/node_modules/cc-relay/dist/cli.js` in place of `$HOME/Code/cc-relay/dist/cli.js`. If this machine already ran cc-relay from a clone, run `cc-relay init --refresh` and restart any relay sessions; until then they keep running the clone.
+
 ### Node upgrades
 
 `cc-relay init` writes `mcp.json`, which tells Claude Code how to start the channel. If the node that ran `init` came from nvm, `mcp.json` starts the newest version nvm has of that major, the same way as the wrapper above, so it keeps working after you remove an older 22.x. Otherwise it records node's full path.
@@ -211,7 +223,10 @@ From the [M3–M4 "As built" notes](.ai/docs/plans/2026-09-23-cc-relay-m3-m4.md#
 pnpm test        # vitest (includes a local end-to-end run: real hub process + two channel processes)
 pnpm typecheck
 pnpm build
+npm pack         # rebuild dist/ from scratch and write the installable cc-relay-VERSION.tgz
 ```
+
+The version number lives only in `package.json`; `cc-relay --version` and the channel both read it from there.
 
 ## Tech stack
 

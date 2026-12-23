@@ -12,6 +12,7 @@ import { seenCacheProblem, seenCacheStore } from "./seen.js";
 import type { LaunchCheck } from "./launch.js";
 import { sealFor } from "./outbound.js";
 import { shellQuote } from "../shell-quote.js";
+import { VERSION } from "../version.js";
 
 export const INSTRUCTIONS = [
   "cc-relay connects this session to other people's Claude Code sessions.",
@@ -95,7 +96,7 @@ export function createChannelServer(deps: ChannelDeps): { server: Server; delive
   let lastSeenNotice = -Infinity;
 
   const server = new Server(
-    { name: "cc-relay", version: "0.1.0" },
+    { name: "cc-relay", version: VERSION },
     { capabilities: { experimental: { "claude/channel": {} }, tools: {} }, instructions: INSTRUCTIONS },
   );
 

@@ -9,6 +9,7 @@ import { doctor } from "./doctor.js";
 import { type Io, UsageError } from "./io.js";
 import { channel, hub } from "./run.js";
 import { add, card, init, list, refresh, remove } from "./setup.js";
+import { VERSION } from "../version.js";
 
 export const USAGE = `usage: cc-relay <command>
 
@@ -25,7 +26,8 @@ export const USAGE = `usage: cc-relay <command>
   list                                     show you, your hub and your peers
   hub                                      run the hub (host only; Ctrl-C stops it)
   channel                                  run the channel server (Claude Code starts this)
-  doctor                                   check the setup and say what's wrong`;
+  doctor                                   check the setup and say what's wrong
+  --version                                print the version`;
 
 // Errors that describe a problem the user can fix: print the message only.
 // EncodingError is deliberately not here: every user-facing decode path
@@ -151,6 +153,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "help" || command === "--help" || command === "-h") {
     io.out(USAGE);
+    return 0;
+  }
+  if (command === "--version") {
+    io.out(VERSION);
     return 0;
   }
   try {

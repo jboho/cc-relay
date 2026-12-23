@@ -1,16 +1,25 @@
 {
   "name": "cc-relay",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "End-to-end-encrypted messaging between interactive Claude Code sessions on different machines and accounts",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jboho/cc-relay.git"
+  },
   "type": "module",
   "bin": {
     "cc-relay": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "tsc",
+    "prepack": "rm -rf dist && npm run build",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "vitest run"
   },
