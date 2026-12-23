@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { ReplayGuard } from "../../src/protocol/replay.js";
 import { seenCacheProblem, seenCacheStore } from "../../src/channel/seen.js";
@@ -368,7 +368,21 @@ describe("seenCacheStore", () => {
     expect(seenCacheProblem(err)).toMatch(/is damaged.*then delete the file\. Releasing the lock then failed too: .*seen\.json\.lock is not a regular file/);
   });
 
-  test("a failed lock release after a successful function throws the release error alone", () => {
+  // Root ignores the mode, so there the unlink would succeed.
+  test.skipIf(process.getuid?.() === 0)("a failed lock release after a successful function throws the release error", () => {
+    const path = homeWithSeen();
+    const home = dirname(path);
+    try {
+      // Read-only: the lock can still be read and checked, but not removed.
+      const err = thrownBy(() => seenCacheStore(path).locked(() => chmodSync(home, 0o500)));
+      expect(err).toMatchObject({ code: "EACCES", syscall: expect.stringMatching(/unlink|rm/) });
+      expect(seenCacheProblem(err)).toContain("seen.json.lock");
+    } finally {
+      chmodSync(home, 0o700);
+    }
+  });
+
+  test("a lock path that fails both the ownership check and the release is reported once", () => {
     const path = homeWithSeen();
     const err = thrownBy(() => seenCacheStore(path).locked(() => breakRelease(path)));
     expect(err).not.toBeInstanceOf(AggregateError);

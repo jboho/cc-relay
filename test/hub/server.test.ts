@@ -413,24 +413,24 @@ describe("hub: challenge", () => {
 });
 
 describe("hub: close", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   test("close() doesn't wait for an upgrade socket that nothing destroyed", async () => {
-    const h = await startTestHub(host, [alice]);
+    const h = await hub();
     // Stands in for a future upgrade path that neither destroys its socket nor
     // hands it to ws: the callback never runs and the socket stays open.
-    const reached = new Promise<void>((resolve) => {
-      vi.spyOn(WebSocketServer.prototype, "handleUpgrade").mockImplementation(() => resolve());
-    });
+    const upgrade = vi.spyOn(WebSocketServer.prototype, "handleUpgrade").mockImplementation(() => {});
     const sock = netConnect({ host: "127.0.0.1", port: h.port }, () => sock.write(rawUpgradeRequest(h.path)));
     sock.on("error", () => {});
     const dropped = new Promise<boolean>((resolve) => sock.once("close", () => resolve(true)));
-    const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000));
     try {
-      await reached;
-      const closed = h.close().then(() => true);
-      expect(await Promise.race([closed, timeout])).toBe(true);
+      await vi.waitFor(() => expect(upgrade).toHaveBeenCalled(), 3000);
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000));
+      expect(await Promise.race([h.close().then(() => true), timeout])).toBe(true);
       expect(await Promise.race([dropped, timeout])).toBe(true);
     } finally {
-      vi.restoreAllMocks();
       sock.destroy();
     }
   });

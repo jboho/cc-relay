@@ -115,7 +115,9 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
 function withReleaseFailure(err: unknown, releaseErr: unknown): unknown {
   const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
   if (text(err) === text(releaseErr)) return err;
-  return new AggregateError([err, releaseErr], `${text(err)} Releasing the lock then failed too: ${text(releaseErr)}`);
+  // Node's own fs errors have no final period.
+  const first = text(err).replace(/\.?$/, ".");
+  return new AggregateError([err, releaseErr], `${first} Releasing the lock then failed too: ${text(releaseErr)}`);
 }
 
 function loadFrom(path: string, what: string): readonly SeenEntry[] {

@@ -21,7 +21,7 @@ beforeAll(() => {
   mkdirSync(build);
   writeFileSync(join(build, "package.json"), JSON.stringify({ type: "module" }));
   symlinkSync(join(ROOT, "node_modules"), join(build, "node_modules"));
-  execFileSync(process.execPath, [join(ROOT, "node_modules/typescript/bin/tsc"), "-p", join(ROOT, "tsconfig.json"), "--outDir", dist], { stdio: "pipe" });
+  execFileSync(process.execPath, [join(ROOT, "node_modules/typescript/bin/tsc"), "-p", join(ROOT, "tsconfig.json"), "--outDir", dist], { stdio: "pipe", timeout: 50_000 });
 }, 60_000);
 
 type Session = ChildProcessByStdio<Writable, Readable, null>;
@@ -62,12 +62,17 @@ describe("seenCacheStore across processes", () => {
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
 
-    for (const s of all) s.proc.stdin.write("go\n");
-    const admitted = await Promise.all(all.map(async (s) => JSON.parse(await s.next()) as string[]));
+    // One start time for all: told one by one, the first could be done before
+    // the last has begun.
+    const startAt = Date.now() + 100;
+    for (const s of all) s.proc.stdin.write(`${startAt}\n`);
+    const runs = await Promise.all(all.map(async (s) => JSON.parse(await s.next()) as { admitted: string[]; start: number; end: number }));
+    const admitted = runs.flatMap((r) => r.admitted);
 
-    expect(admitted.flat().sort()).toEqual([...keys].sort());
-    // Had one session done all the work, nothing would have run at once.
-    expect(admitted.filter((a) => a.length > 0).length).toBeGreaterThan(1);
+    expect(admitted.sort()).toEqual([...keys].sort());
+    // Without an overlap the sessions took turns and the lock wasn't tested.
+    const [first, second] = [...runs].sort((a, b) => a.start - b.start);
+    expect(second!.start).toBeLessThan(first!.end);
     const { entries } = JSON.parse(readFileSync(path, "utf8")) as { entries: [string, number][] };
     expect(entries.map(([key]) => key).sort()).toEqual([...keys].sort());
     expect(existsSync(`${path}.lock`)).toBe(false);
