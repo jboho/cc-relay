@@ -289,6 +289,7 @@ describe("seenCacheStore", () => {
 
   test("a breaker file left by a process that has exited is cleared", () => {
     const path = homeWithSeen();
+    // Needs a second try too, so no short lockWaitMs.
     const guard = new ReplayGuard(TTL, 100, seenCacheStore(path));
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(`${path}.lock`, `${dead}:gone`, { mode: 0o600 });
