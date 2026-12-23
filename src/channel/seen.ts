@@ -73,8 +73,9 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
     locked<T>(fn: () => T): T {
       return asCacheProblem(() => {
         const token = acquireLock(lock, opts.lockWaitMs ?? LOCK_WAIT_MS);
+        let result: T;
         try {
-          const result = fn();
+          result = fn();
           // A live session's lock goes only by hand deletion, or when a
           // contender misreads it as a reused pid (see isStale on clock
           // changes). If it went, another session may have admitted alongside
@@ -82,10 +83,16 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
           if (readLock(lock.path)?.text !== token) {
             throw new Error(`${lock.path} was removed while this session held it; the message was dropped rather than delivered unrecorded.`);
           }
-          return result;
-        } finally {
-          releaseLock(lock.path, token);
+        } catch (err) {
+          try {
+            releaseLock(lock.path, token);
+          } catch (releaseErr) {
+            throw withReleaseFailure(err, releaseErr);
+          }
+          throw err;
         }
+        releaseLock(lock.path, token);
+        return result;
       });
     },
     load(): readonly SeenEntry[] {
@@ -99,6 +106,18 @@ export function seenCacheStore(path: string, opts: { lockWaitMs?: number } = {})
       asCacheProblem(() => writeJsonAtomic(path, { v: 1, entries }));
     },
   };
+}
+
+// The first error usually names the remedy (a damaged cache, say), so its text
+// leads; the log and the session's notice print only the message, so the
+// release failure goes in there too. When the lock path itself is the problem,
+// both steps fail with the same words, and once is enough.
+function withReleaseFailure(err: unknown, releaseErr: unknown): unknown {
+  const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  if (text(err) === text(releaseErr)) return err;
+  // Node's own fs errors have no final period.
+  const first = text(err).replace(/\.?$/, ".");
+  return new AggregateError([err, releaseErr], `${first} Releasing the lock then failed too: ${text(releaseErr)}`);
 }
 
 function loadFrom(path: string, what: string): readonly SeenEntry[] {

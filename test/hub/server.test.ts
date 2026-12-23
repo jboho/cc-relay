@@ -1,7 +1,7 @@
 import { request } from "node:http";
 import { connect as netConnect, createServer as createNetServer, Server as NetServer, type Socket } from "node:net";
 import nacl from "tweetnacl";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { toB64u } from "../../src/protocol/encoding.js";
 import { type Inner, MAX_PLAINTEXT_BYTES, newMessageId, seal } from "../../src/protocol/envelope.js";
@@ -409,6 +409,30 @@ describe("hub: challenge", () => {
     expect((await attacker.next()).type).toBe("challenge");
     attacker.send(recordedAuth);
     expect(await attacker.closed).toBe(1006);
+  });
+});
+
+describe("hub: close", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("close() doesn't wait for an upgrade socket that nothing destroyed", async () => {
+    const h = await hub();
+    // Stands in for a future upgrade path that neither destroys its socket nor
+    // hands it to ws: the callback never runs and the socket stays open.
+    const upgrade = vi.spyOn(WebSocketServer.prototype, "handleUpgrade").mockImplementation(() => {});
+    const sock = netConnect({ host: "127.0.0.1", port: h.port }, () => sock.write(rawUpgradeRequest(h.path)));
+    sock.on("error", () => {});
+    const dropped = new Promise<boolean>((resolve) => sock.once("close", () => resolve(true)));
+    try {
+      await vi.waitFor(() => expect(upgrade).toHaveBeenCalled(), 3000);
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000));
+      expect(await Promise.race([h.close().then(() => true), timeout])).toBe(true);
+      expect(await Promise.race([dropped, timeout])).toBe(true);
+    } finally {
+      sock.destroy();
+    }
   });
 });
 

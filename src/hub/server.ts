@@ -109,6 +109,10 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
   // hello only after whois, so without this, hellos sent at the same moment
   // with one captured nonce would each start a whois.
   const helloInFlight = new Set<string>();
+  // Node stops tracking a socket once it emits 'upgrade' for it, so
+  // closeAllConnections() can't reach one, yet http.close() still waits for
+  // it. close() destroys whatever is left in here.
+  const upgradeSockets = new Set<Duplex>();
 
   // Plain HTTP and wrong paths get the same bare 404 as any closed service:
   // no Server or Date header, nothing that identifies the hub.
@@ -141,6 +145,8 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
     // write to or close this socket. ws attaches its own once handleUpgrade
     // runs; this one stays as a backstop for the branches that return first.
     socket.on("error", () => socket.destroy());
+    upgradeSockets.add(socket);
+    socket.once("close", () => upgradeSockets.delete(socket));
 
     if (req.url !== expectedUrl) {
       // Same half-open hazard as the wsClientError branch above: without the
@@ -305,6 +311,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       http.closeAllConnections();
+      for (const socket of upgradeSockets) socket.destroy();
       await new Promise<void>((resolve) => http.close(() => resolve()));
     },
   };

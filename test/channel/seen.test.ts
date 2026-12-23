@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { ReplayGuard } from "../../src/protocol/replay.js";
-import { seenCacheStore } from "../../src/channel/seen.js";
+import { seenCacheProblem, seenCacheStore } from "../../src/channel/seen.js";
 import { tempHomes } from "./helpers.js";
 
 const nextHome = tempHomes("seen");
@@ -332,6 +332,61 @@ describe("seenCacheStore", () => {
     mkdirSync(path);
     expect(() => guard.admit("bob:m1", T0)).toThrow();
     expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  // Puts a directory where the held lock was, so releasing the lock throws.
+  function breakRelease(path: string): void {
+    rmSync(`${path}.lock`);
+    mkdirSync(`${path}.lock`);
+  }
+
+  function thrownBy(fn: () => unknown): unknown {
+    try {
+      fn();
+    } catch (err) {
+      return err;
+    }
+    throw new Error("expected a throw");
+  }
+
+  test("a failed lock release doesn't hide the error the locked function threw", () => {
+    const path = homeWithSeen();
+    const store = seenCacheStore(path);
+    writeFileSync(path, "this is not a cache", { mode: 0o600 });
+    let first: unknown;
+    const err = thrownBy(() =>
+      store.locked(() => {
+        breakRelease(path);
+        first = thrownBy(() => store.load());
+        throw first;
+      }),
+    );
+    expect(err).toBeInstanceOf(AggregateError);
+    expect((err as AggregateError).errors).toEqual([first, expect.objectContaining({ message: expect.stringMatching(/seen\.json\.lock is not a regular file/) })]);
+    expect((err as AggregateError).errors[0]).toBe(first);
+    // What the session is told: the remedy first, then the release failure.
+    expect(seenCacheProblem(err)).toMatch(/is damaged.*then delete the file\. Releasing the lock then failed too: .*seen\.json\.lock is not a regular file/);
+  });
+
+  // Root ignores the mode, so there the unlink would succeed.
+  test.skipIf(process.getuid?.() === 0)("a failed lock release after a successful function throws the release error", () => {
+    const path = homeWithSeen();
+    const home = dirname(path);
+    try {
+      // Read-only: the lock can still be read and checked, but not removed.
+      const err = thrownBy(() => seenCacheStore(path).locked(() => chmodSync(home, 0o500)));
+      expect(err).toMatchObject({ code: "EACCES", syscall: expect.stringMatching(/unlink|rm/) });
+      expect(seenCacheProblem(err)).toContain("seen.json.lock");
+    } finally {
+      chmodSync(home, 0o700);
+    }
+  });
+
+  test("a lock path that fails both the ownership check and the release is reported once", () => {
+    const path = homeWithSeen();
+    const err = thrownBy(() => seenCacheStore(path).locked(() => breakRelease(path)));
+    expect(err).not.toBeInstanceOf(AggregateError);
+    expect(seenCacheProblem(err)).toMatch(/^\S*seen\.json\.lock is not a regular file; every message is dropped until it is deleted\.$/);
   });
 
   test("a saved cache reloads round-trip, and pruned entries drop out of the file", () => {
