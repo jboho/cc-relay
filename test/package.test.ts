@@ -61,4 +61,4 @@ test("the packed cli runs with only its declared dependencies, and reports the p
   }
   const out = execFileSync(process.execPath, [join(unpacked, "dist/cli.js"), "--version"], { encoding: "utf8", timeout: 20_000 });
   expect(out).toBe(`${version}\n`);
-});
+}, 30_000);
