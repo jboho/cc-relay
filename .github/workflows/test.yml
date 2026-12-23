@@ -13,8 +13,9 @@ defaults:
     shell: bash
 
 concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push replaces a PR's older run. Each commit on main keeps its own.
+  group: test-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -26,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["22", "24"]
+        node-version: ["22", "24", "26"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,7 +42,6 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Typecheck
         run: pnpm typecheck
-      # The end-to-end test runs dist/cli.js.
       - name: Build
         run: pnpm build
       - name: Test
@@ -66,11 +66,28 @@ jobs:
           "$cc_relay" init --alias ci --host --mode loopback
           "$cc_relay" hub > hub.log 2>&1 &
           hub=$!
+          trap 'echo "--- hub.log"; cat hub.log' EXIT
           for _ in $(seq 50); do grep -q listening hub.log && break; sleep 0.2; done
-          cat hub.log
           # Exits 1 if any check fails.
           "$cc_relay" doctor | tee doctor.log
           grep -q '^PASS  mcp: ' doctor.log
           grep -q '^PASS  hub: ' doctor.log
+          # doctor only reads mcp.json. Start the channel as Claude does, and keep
+          # its input open until it has listed its tools and reached the hub.
+          touch channel.log
+          # shellcheck disable=SC2094 # reads the log while the channel writes it
+          {
+            printf '%s\n' \
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+              '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+              '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            for _ in $(seq 50); do
+              if grep -q '"name":"send"' channel.log && grep -q 'connected to hub' channel.log; then break; fi
+              sleep 0.2
+            done
+          } | "$cc_relay" channel > channel.log 2>&1 || { cat channel.log; exit 1; }
+          cat channel.log
+          grep -q '"name":"send"' channel.log
+          grep -q 'connected to hub' channel.log
           kill "$hub"
           wait "$hub"
